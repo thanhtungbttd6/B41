@@ -21,6 +21,9 @@ class AudioManager:
 
     SEQUENCE_POLL_MS = 15
 
+    # Tên (không gồm .mp3) của các file đọc kết quả liên thanh trong assets/sounds
+    BURST_ANNOUNCE_SOUNDS = [str(n) for n in range(1, 8)] + ["trung", "tren"]
+
     def __init__(self):
         self._queue = []
         self._seq_channel = None
@@ -56,16 +59,40 @@ class AudioManager:
         sound_names = ["shot", "miss", "hit", "trung_lien_shot"]
 
         for name in sound_names:
-            file_name = f"{name}.mp3"
-            sound_path = os.path.join(sounds_dir, file_name)
+            self._load_one_sound(sounds_dir, name, required=True)
 
-            if os.path.exists(sound_path):
-                try:
-                    self.sounds[name] = pygame.mixer.Sound(sound_path)
-                except pygame.error as e:
-                    logger.error(f"Lỗi khi tải file âm thanh '{name}': {e}")
-            else:
-                logger.warning(f"Không tìm thấy file âm thanh: {sound_path}")
+        # Âm thanh đọc kết quả liên thanh: "trúng" + số phát trúng + "trên" + tổng số phát
+        # (1.mp3 ... 7.mp3, trung.mp3, tren.mp3). Thiếu file thì dùng tiếng "hit" mặc định.
+        for name in self.BURST_ANNOUNCE_SOUNDS:
+            self._load_one_sound(sounds_dir, name, required=False)
+
+    def _load_one_sound(self, sounds_dir: str, name: str, required: bool):
+        sound_path = os.path.join(sounds_dir, f"{name}.mp3")
+        if os.path.exists(sound_path):
+            try:
+                self.sounds[name] = pygame.mixer.Sound(sound_path)
+            except pygame.error as e:
+                logger.error(f"Lỗi khi tải file âm thanh '{name}': {e}")
+        elif required:
+            logger.warning(f"Không tìm thấy file âm thanh: {sound_path}")
+        else:
+            logger.info(f"Chưa có file âm thanh tùy chọn: {sound_path}")
+
+    def build_burst_announcement(self, hits: int, total: int):
+        """Danh sách âm thanh đọc kết quả của một loạt liên thanh.
+
+        - Không trúng phát nào: "trượt mục tiêu" (miss.mp3).
+        - Có trúng: "trúng" + <số phát trúng> + "trên" + <tổng số phát>.
+        - Thiếu file đọc số: dùng tiếng "trúng mục tiêu" mặc định (hit.mp3).
+        """
+        if total <= 0:
+            return []
+        if hits <= 0:
+            return ["miss"]
+        sequence = ["trung", str(hits), "tren", str(total)]
+        if all(self.has_sound(name) for name in sequence):
+            return sequence
+        return ["hit"]
 
     def has_sound(self, name: str) -> bool:
         """Kiểm tra một âm thanh đã được tải thành công hay chưa."""

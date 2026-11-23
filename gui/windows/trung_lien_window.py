@@ -85,6 +85,8 @@ class TrungLienWindow(QMainWindow):
         self._burst_session_id = None
         # Các viên của loạt vừa bắn đang chờ/đã có kết quả nhận diện: {timestamp: shot}
         self._burst_shots_by_ts = {}
+        # Còn chờ đọc kết quả của loạt vừa bắn (mỗi loạt chỉ đọc 1 lần)
+        self._burst_announce_pending = False
 
         # Các phát đã chụp của loạt bắn hiện tại
         self.shot_results = []
@@ -390,7 +392,8 @@ class TrungLienWindow(QMainWindow):
         if not self._screen_active:
             return
 
-        # Kết quả của một viên thuộc loạt liên thanh: chỉ hiển thị, không đọc âm thanh
+        # Kết quả của một viên thuộc loạt liên thanh: hiển thị từng viên,
+        # cả loạt có kết quả mới đọc thông báo một lần
         if result.get("image_path") in self._burst_shots_by_ts:
             self._on_burst_shot_result(result)
             return
@@ -829,6 +832,7 @@ class TrungLienWindow(QMainWindow):
             return
 
         self._burst_shots_by_ts = {}
+        self._burst_announce_pending = True
         in_session = session_id is not None and self.db is not None
         if in_session:
             self._burst_counter += 1
@@ -868,6 +872,25 @@ class TrungLienWindow(QMainWindow):
         # Cập nhật ngay nếu đang xem đúng viên này (hoặc để cập nhật tổng loạt)
         if self.shot_results and 0 <= self.current_shot_index < len(self.shot_results):
             self._refresh_result_view()
+
+        self._announce_burst_result_if_done()
+
+    def _announce_burst_result_if_done(self):
+        """Khi cả loạt đã có kết quả thì đọc 1 lần: trượt, hoặc 'trúng X trên Y'."""
+        if not self._burst_announce_pending:
+            return
+        batch = list(self._burst_shots_by_ts.values())
+        if not batch or any(shot.get("result") is None for shot in batch):
+            return
+        self._burst_announce_pending = False
+
+        valid = [shot for shot in batch if not shot["result"]["error"]]
+        if not valid:
+            return
+        hits = sum(1 for shot in valid if shot["result"]["score"] == 1)
+        sounds = self.audio_manager.build_burst_announcement(hits, len(valid))
+        if sounds:
+            self.audio_manager.enqueue_sounds(sounds)
 
     def _burst_summary(self):
         """(số viên trúng, số viên đã có kết quả hợp lệ, tổng số viên) của loạt hiện tại."""

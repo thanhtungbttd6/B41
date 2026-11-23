@@ -119,7 +119,7 @@ class Ui_MainMenuWindow(object):
             }}
             QLabel#unitLabel {{
                 color: {COLORS['primary']};
-                font-size: {f(17)}px;
+                font-size: {f(24)}px;
                 font-weight: 800;
                 letter-spacing: 1.2px;
                 background: transparent;
@@ -132,8 +132,8 @@ class Ui_MainMenuWindow(object):
             }}
             QLabel#footerLabel {{
                 color: {COLORS['text_secondary']};
-                font-size: {f(15)}px;
-                font-weight: 600;
+                font-size: {f(18)}px;
+                font-weight: 700;
                 background: transparent;
                 padding: {s(5)}px;
             }}

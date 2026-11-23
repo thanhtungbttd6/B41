@@ -10,6 +10,7 @@ from PySide6.QtCore import QObject, Signal, Slot
 
 from config import APP_DATA_DIR
 from module.detection_module import ObjectDetector
+from utils.branding import save_config
 from utils.processing import check_object_center
 
 logger = logging.getLogger(__name__)
@@ -20,6 +21,10 @@ MAX_MODEL_BACKUPS = 3
 # Kích thước ảnh nhận diện mặc định và giới hạn cho phép của khóa "yolo_imgsz"
 DEFAULT_IMGSZ = 320
 MIN_IMGSZ, MAX_IMGSZ = 160, 1280
+
+
+def model_filename_for_log(path: str) -> str:
+    return os.path.basename(path)
 
 
 class ProcessingWorker(QObject):
@@ -95,7 +100,14 @@ class ProcessingWorker(QObject):
             )
             return
 
-        logger.info(f"Đang khởi tạo detector với model tại: {model_path}")
+        try:
+            updated = datetime.fromtimestamp(os.path.getmtime(model_path))
+            logger.info(
+                f"Đang khởi tạo detector với model: {model_filename_for_log(model_path)} "
+                f"(cập nhật {updated:%d/%m/%Y %H:%M:%S}) tại: {model_path}"
+            )
+        except OSError:
+            logger.info(f"Đang khởi tạo detector với model tại: {model_path}")
         self.detector = ObjectDetector(model_path=model_path, imgsz=self.imgsz)
 
     @Slot(str)
@@ -103,19 +115,27 @@ class ProcessingWorker(QObject):
         """
         Cập nhật model AI từ một file .pt do người dùng chọn.
         Chạy trên luồng của worker nên không xung đột với việc đang nhận diện ảnh.
-        Chỉ thay model khi file mới nạp và chạy thử thành công; nếu lỗi thì
-        giữ nguyên model đang dùng.
+
+        Chỉ thay model khi file mới nạp và chạy thử thành công; nếu lỗi thì giữ
+        nguyên model đang dùng. File được lưu vào thư mục dữ liệu dưới CHÍNH TÊN
+        file người dùng chọn và tên đó được ghi vào config.json ("yolo_model_name"),
+        nên lần mở sau phần mềm nạp đúng model mới.
         """
         try:
-            dest_path = self._model_dest_path()
-            if not dest_path:
-                self.model_update_finished.emit(
-                    False, "Cấu hình thiếu 'yolo_model_name' nên không thể cập nhật."
-                )
-                return
             if not new_model_path or not os.path.isfile(new_model_path):
                 self.model_update_finished.emit(False, "Không tìm thấy file đã chọn.")
                 return
+
+            new_name = os.path.basename(new_model_path)
+            if not new_name.lower().endswith(".pt"):
+                self.model_update_finished.emit(
+                    False, "Chỉ chấp nhận file model có đuôi .pt."
+                )
+                return
+
+            old_name = self.config.get("yolo_model_name")
+            old_path = os.path.join(APP_DATA_DIR, old_name) if old_name else None
+            dest_path = os.path.join(APP_DATA_DIR, new_name)
 
             # 1. Nạp và chạy thử model mới TRƯỚC khi đụng vào model đang dùng
             candidate = ObjectDetector(model_path=new_model_path, imgsz=self.imgsz)
@@ -138,32 +158,57 @@ class ProcessingWorker(QObject):
 
             candidate.detect(np.zeros((480, 640, 3), dtype=np.uint8))
 
-            # 2. Sao lưu model cũ rồi thay bằng model mới (ghi file tạm rồi đổi tên)
+            # 2. Đưa file vào thư mục dữ liệu (ghi file tạm rồi đổi tên)
             same_file = os.path.exists(dest_path) and os.path.samefile(
                 new_model_path, dest_path
             )
             if not same_file:
                 if os.path.exists(dest_path):
-                    self._backup_current_model(dest_path)
+                    self._backup_current_model(dest_path)  # bản cùng tên bị ghi đè
                 tmp_path = dest_path + ".new"
                 shutil.copyfile(new_model_path, tmp_path)
                 os.replace(tmp_path, dest_path)
 
-            # 3. Chuyển sang model mới
+            # 3. Ghi tên model mới vào config.json để lần mở sau vẫn dùng model này
+            if new_name != old_name:
+                self.config["yolo_model_name"] = new_name
+                try:
+                    save_config(self.config)
+                except Exception as e:
+                    self.config["yolo_model_name"] = old_name
+                    raise OSError(f"không ghi được config.json ({e})")
+
+            # 4. Chuyển sang model mới
             self.detector = candidate
+
+            # 5. Đổi tên model: sao lưu rồi dọn file model cũ khỏi thư mục dữ liệu
+            if old_path and new_name != old_name and os.path.isfile(old_path):
+                self._backup_current_model(old_path)
+                try:
+                    os.remove(old_path)
+                except OSError as e:
+                    logger.warning(f"Không xóa được model cũ {old_path}: {e}")
+
             class_list = ", ".join(str(v) for v in names.values())
-            logger.info(f"Đã cập nhật model AI từ '{new_model_path}'. Lớp: {class_list}")
+            logger.info(
+                f"Đã cập nhật model AI: '{old_name}' -> '{new_name}' (từ '{new_model_path}'). "
+                f"Lớp: {class_list}"
+            )
             self.model_update_finished.emit(
-                True, f"Đã cập nhật model AI thành công.\nCác lớp nhận diện: {class_list}"
+                True,
+                f"Đã cập nhật model AI thành công.\n"
+                f"Tên model: {new_name}\n"
+                f"Các lớp nhận diện: {class_list}",
             )
         except Exception as e:
             logger.error(f"Lỗi cập nhật model: {e}", exc_info=True)
             self.model_update_finished.emit(
-                False, f"Không thể cập nhật model: {e}\nModel hiện tại vẫn được giữ nguyên."
+                False,
+                f"Không thể cập nhật model: {e}\nModel hiện tại vẫn được giữ nguyên.",
             )
 
     def _backup_current_model(self, current_path: str):
-        """Lưu bản model đang dùng vào models_backup/ và chỉ giữ vài bản gần nhất."""
+        """Lưu một bản model vào models_backup/ và chỉ giữ vài bản gần nhất."""
         try:
             backup_dir = os.path.join(APP_DATA_DIR, "models_backup")
             os.makedirs(backup_dir, exist_ok=True)
