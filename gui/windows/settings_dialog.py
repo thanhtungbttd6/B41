@@ -2,6 +2,7 @@
 
 import logging
 import os
+from datetime import datetime
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QImage, QPixmap
@@ -154,6 +155,7 @@ class SettingsDialog(QDialog):
         model_box = QGroupBox("MODEL AI")
         model_layout = QVBoxLayout(model_box)
         self.model_name_label = QLabel()
+        self.model_name_label.setWordWrap(True)
         model_layout.addWidget(self.model_name_label)
         self.model_button = QPushButton("Chọn file model AI mới (.pt)...")
         self.model_button.setCursor(Qt.PointingHandCursor)
@@ -260,8 +262,7 @@ class SettingsDialog(QDialog):
             edit.setText(self._branding.get(key, ""))
         self.opacity_slider.setValue(self._branding["watermark_opacity"])
         self._on_opacity_changed(self.opacity_slider.value())
-        model_name = self.config.get("yolo_model_name") or "(chưa cấu hình)"
-        self.model_name_label.setText(f"Model hiện tại: {model_name}")
+        self._refresh_model_info()
         for key, _caption, _max_side in IMAGE_SLOTS:
             self._refresh_preview(key)
 
@@ -400,9 +401,30 @@ class SettingsDialog(QDialog):
         self.set_model_busy(True)
         self.model_update_requested.emit(path)
 
+    def _refresh_model_info(self):
+        """Hiện tên model đang dùng và thời điểm file model được cập nhật gần nhất."""
+        name = self.config.get("yolo_model_name") or ""
+        if not name:
+            self.model_name_label.setText("Model hiện tại: (chưa cấu hình)")
+            return
+        path = os.path.join(APP_DATA_DIR, name)
+        if os.path.isfile(path):
+            updated = datetime.fromtimestamp(os.path.getmtime(path)).strftime(
+                "%d/%m/%Y %H:%M"
+            )
+            self.model_name_label.setText(
+                f"Model hiện tại: {name}\nCập nhật lần cuối: {updated}"
+            )
+        else:
+            self.model_name_label.setText(
+                f"Model hiện tại: {name}\n(Không tìm thấy file model)"
+            )
+
     def set_model_busy(self, busy: bool):
         """Khóa nút khi đang kiểm tra/nạp model để tránh bấm lặp hoặc đóng giữa chừng."""
         self._model_busy = busy
+        if not busy:
+            self._refresh_model_info()  # tên/ngày model có thể vừa thay đổi
         self.model_button.setEnabled(not busy)
         self.model_button.setText(
             "ĐANG CẬP NHẬT..." if busy else "Chọn file model AI mới (.pt)..."

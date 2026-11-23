@@ -4,7 +4,7 @@ from ultralytics import YOLO
 
 
 class ObjectDetector:
-    def __init__(self, model_path="my_modelB41.pt", imgsz=320):
+    def __init__(self, model_path="bia_so_15.pt", imgsz=320):
         """
         Khởi tạo detector với model YOLO.
         imgsz: kích thước ảnh khi nhận diện (bội số của 32), lấy từ config "yolo_imgsz".

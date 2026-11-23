@@ -1,11 +1,11 @@
 ; === Shooting App Installer Script ===
 
-#define MyAppName "Kiểm Tra Đường Ngắm STL"
+#define MyAppName "Kiểm Tra Đường Ngắm B41"
 #define MyAppVersion "1.1.0"
 #define MyAppPublisher "LTSoftware"
-#define MyAppExeName "ShootingApp.exe"
+#define MyAppExeName "ShootingApp_B41.exe"
 #define MyAppIconName "assets\app_icon.ico" 
-#define MyOutputFolder "dist\ShootingApp"
+#define MyOutputFolder "dist\ShootingApp_B41"
 
 [Setup]
 ; AppId là một mã định danh duy nhất cho ứng dụng của bạn. 
