@@ -1,6 +1,6 @@
 {
     "camera_index": 0,
-    "yolo_model_name": "my_modelB41.pt",
+    "yolo_model_name": "bia_so_16.pt",
     "yolo_confidence_threshold": 0.45,
     "yolo_imgsz": 320,
     "save_training_images": true,
@@ -8,8 +8,8 @@
     "labels": {
         "customer_unit_name": "TÊN ĐƠN VỊ KHÁCH HÀNG",
         "app_title": "PHẦN MỀM KIỂM TRA ĐƯỜNG NGẮM SÚNG TRUNG LIÊN",
-        "app_subtitle": "SÚNG TIỂU LIÊN",
-        "app_footer": "Hỗ trợ kỹ thuật: 0987.654.321 (Đ/c Dũng) - Phiên bản 1.0",
+        "app_subtitle": "SÚNG TRUNG LIÊN RPD/RPK",
+        "app_footer": "Phiên bản 1.0",
         "logo_left": "logo_left.png",
         "logo_right": "logo_right.png",
         "trainee": "Chiến sĩ",

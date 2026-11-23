@@ -5,6 +5,7 @@ import multiprocessing
 import os
 import shutil
 import sys
+import torchvision
 
 from PySide6.QtWidgets import (
     QApplication,
