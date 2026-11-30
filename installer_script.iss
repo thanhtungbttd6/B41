@@ -3,9 +3,9 @@
 #define MyAppName "Kiểm Tra Đường Ngắm Trung Liên"
 #define MyAppVersion "1.1.0"
 #define MyAppPublisher "LTSoftware"
-#define MyAppExeName "ShootingApp_RPD.exe"
+#define MyAppExeName "ShootingApp_TrungLien.exe"
 #define MyAppIconName "assets\app_icon.ico" 
-#define MyOutputFolder "dist\ShootingApp_RPD"
+#define MyOutputFolder "dist\ShootingApp_TrungLien"
 
 [Setup]
 ; AppId là một mã định danh duy nhất cho ứng dụng của bạn. 
