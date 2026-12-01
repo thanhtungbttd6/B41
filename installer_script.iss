@@ -1,16 +1,16 @@
 ; === Shooting App Installer Script ===
 
-#define MyAppName "Kiểm Tra Đường Ngắm Trung Liên"
+#define MyAppName "Kiểm Tra Đường Ngắm Súng Hỏa Lực"
 #define MyAppVersion "1.1.0"
 #define MyAppPublisher "LTSoftware"
-#define MyAppExeName "ShootingApp_TrungLien.exe"
+#define MyAppExeName "ShootingApp.exe"
 #define MyAppIconName "assets\app_icon.ico" 
-#define MyOutputFolder "dist\ShootingApp_TrungLien"
+#define MyOutputFolder "dist\ShootingApp"
 
 [Setup]
 ; AppId là một mã định danh duy nhất cho ứng dụng của bạn. 
 ; Bạn có thể tạo mã mới từ menu Tools > Generate GUID trong Inno Setup.
-AppId={{48E4CE15-BCC5-4488-B5DC-B7FE3AAC135E}}
+AppId={{7B1D3F52-9C0E-4A57-8E6B-2F4A6D91C3A8}}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppPublisher={#MyAppPublisher}

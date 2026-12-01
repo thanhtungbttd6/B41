@@ -1,14 +1,15 @@
 {
     "camera_index": 0,
-    "yolo_model_name": "bia_so_16.pt",
+    "yolo_model_name_b41": "bia_so_15.pt",
+    "yolo_model_name_trung_lien": "bia_so_16.pt",
     "yolo_confidence_threshold": 0.45,
     "yolo_imgsz": 320,
     "save_training_images": true,
     "save_debug_frames": false,
     "labels": {
         "customer_unit_name": "TÊN ĐƠN VỊ KHÁCH HÀNG",
-        "app_title": "PHẦN MỀM KIỂM TRA ĐƯỜNG NGẮM SÚNG TRUNG LIÊN",
-        "app_subtitle": "SÚNG TRUNG LIÊN RPD/RPK",
+        "app_title": "PHẦN MỀM KIỂM TRA ĐƯỜNG NGẮM SÚNG HỎA LỰC",
+        "app_subtitle": "SÚNG HỎA LỰC BỘ BINH",
         "app_footer": "Phiên bản 1.0",
         "logo_left": "logo_left.png",
         "logo_right": "logo_right.png",

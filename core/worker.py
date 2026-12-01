@@ -12,6 +12,7 @@ from config import APP_DATA_DIR
 from module.detection_module import ObjectDetector
 from utils.branding import save_config
 from utils.processing import check_object_center
+from utils.weapons import MODEL_KEYS, WEAPON_LABELS, WEAPON_B41
 
 logger = logging.getLogger(__name__)
 
@@ -32,9 +33,13 @@ class ProcessingWorker(QObject):
     # (thành công?, nội dung thông báo) - gửi về giao diện sau khi cập nhật model
     model_update_finished = Signal(bool, str)
 
-    def __init__(self, config: dict):
+    def __init__(self, config: dict, weapon: str = WEAPON_B41):
         super().__init__()
         self.config = config
+        # Mỗi loại súng có một worker riêng với model AI riêng
+        self.weapon = weapon
+        self.model_key = MODEL_KEYS[weapon]
+        self.weapon_label = WEAPON_LABELS[weapon]
         self.detector = None
         self.imgsz = self._read_imgsz()
 
@@ -42,7 +47,8 @@ class ProcessingWorker(QObject):
 
         self.confidence_threshold = self.config.get("yolo_confidence_threshold", 0.40)
         logger.info(
-            f"Worker initialized with confidence threshold: {self.confidence_threshold}"
+            f"Worker [{self.weapon_label}] initialized with confidence threshold: "
+            f"{self.confidence_threshold}"
         )
 
         # Công tắc lưu ảnh training/debug đọc từ config.json (không hiện trên giao diện)
@@ -67,7 +73,7 @@ class ProcessingWorker(QObject):
     # MODEL
     # ------------------------------------------------------------------
     def _model_dest_path(self):
-        model_filename = self.config.get("yolo_model_name")
+        model_filename = self.config.get(self.model_key)
         if not model_filename:
             return None
         return os.path.join(APP_DATA_DIR, model_filename)
@@ -90,7 +96,8 @@ class ProcessingWorker(QObject):
         model_path = self._model_dest_path()
         if not model_path:
             logger.critical(
-                "Config không chứa 'yolo_model_name'. Không thể khởi tạo AI."
+                f"Config không chứa '{self.model_key}'. Không thể khởi tạo AI "
+                f"cho súng {self.weapon_label}."
             )
             return
 
@@ -103,7 +110,8 @@ class ProcessingWorker(QObject):
         try:
             updated = datetime.fromtimestamp(os.path.getmtime(model_path))
             logger.info(
-                f"Đang khởi tạo detector với model: {model_filename_for_log(model_path)} "
+                f"[{self.weapon_label}] Đang khởi tạo detector với model: "
+                f"{model_filename_for_log(model_path)} "
                 f"(cập nhật {updated:%d/%m/%Y %H:%M:%S}) tại: {model_path}"
             )
         except OSError:
@@ -118,7 +126,7 @@ class ProcessingWorker(QObject):
 
         Chỉ thay model khi file mới nạp và chạy thử thành công; nếu lỗi thì giữ
         nguyên model đang dùng. File được lưu vào thư mục dữ liệu dưới CHÍNH TÊN
-        file người dùng chọn và tên đó được ghi vào config.json ("yolo_model_name"),
+        file người dùng chọn và tên đó được ghi vào config.json (khóa yolo_model_name_b41 / yolo_model_name_trung_lien),
         nên lần mở sau phần mềm nạp đúng model mới.
         """
         try:
@@ -133,7 +141,19 @@ class ProcessingWorker(QObject):
                 )
                 return
 
-            old_name = self.config.get("yolo_model_name")
+            old_name = self.config.get(self.model_key)
+
+            # Hai loại súng không được dùng chung một file model (cập nhật loại này
+            # sẽ làm hỏng hoặc xóa mất model của loại kia)
+            for other_weapon, other_key in MODEL_KEYS.items():
+                if other_weapon != self.weapon and self.config.get(other_key) == new_name:
+                    self.model_update_finished.emit(
+                        False,
+                        f"Tên file '{new_name}' đang là model của súng "
+                        f"{WEAPON_LABELS[other_weapon]}.\n"
+                        "Hãy đổi tên file model mới rồi chọn lại.",
+                    )
+                    return
             old_path = os.path.join(APP_DATA_DIR, old_name) if old_name else None
             dest_path = os.path.join(APP_DATA_DIR, new_name)
 
@@ -171,11 +191,11 @@ class ProcessingWorker(QObject):
 
             # 3. Ghi tên model mới vào config.json để lần mở sau vẫn dùng model này
             if new_name != old_name:
-                self.config["yolo_model_name"] = new_name
+                self.config[self.model_key] = new_name
                 try:
                     save_config(self.config)
                 except Exception as e:
-                    self.config["yolo_model_name"] = old_name
+                    self.config[self.model_key] = old_name
                     raise OSError(f"không ghi được config.json ({e})")
 
             # 4. Chuyển sang model mới
@@ -191,12 +211,12 @@ class ProcessingWorker(QObject):
 
             class_list = ", ".join(str(v) for v in names.values())
             logger.info(
-                f"Đã cập nhật model AI: '{old_name}' -> '{new_name}' (từ '{new_model_path}'). "
+                f"Đã cập nhật model AI súng {self.weapon_label}: '{old_name}' -> '{new_name}' (từ '{new_model_path}'). "
                 f"Lớp: {class_list}"
             )
             self.model_update_finished.emit(
                 True,
-                f"Đã cập nhật model AI thành công.\n"
+                f"Đã cập nhật model AI súng {self.weapon_label} thành công.\n"
                 f"Tên model: {new_name}\n"
                 f"Các lớp nhận diện: {class_list}",
             )
@@ -232,11 +252,15 @@ class ProcessingWorker(QObject):
     # ------------------------------------------------------------------
     # LƯU ẢNH TRAINING / DEBUG
     # ------------------------------------------------------------------
+    def _dataset_dir(self) -> str:
+        """Dataset tách riêng theo loại súng vì mỗi súng có model và danh sách lớp riêng."""
+        return os.path.join(APP_DATA_DIR, "auto_dataset", self.weapon)
+
     def _save_debug_input(self, clean_frame, timestamp):
         if not self.save_debug_frames:
             return
         try:
-            debug_dir = os.path.join(APP_DATA_DIR, "debug_ai_frames")
+            debug_dir = os.path.join(APP_DATA_DIR, "debug_ai_frames", self.weapon)
             os.makedirs(debug_dir, exist_ok=True)
             cv2.imwrite(os.path.join(debug_dir, f"{timestamp}_input.jpg"), clean_frame)
         except Exception as e:
@@ -248,8 +272,8 @@ class ProcessingWorker(QObject):
             return
         try:
             img_h, img_w = clean_frame.shape[:2]
-            hits_img_dir = os.path.join(APP_DATA_DIR, "auto_dataset", "hits", "images")
-            hits_lbl_dir = os.path.join(APP_DATA_DIR, "auto_dataset", "hits", "labels")
+            hits_img_dir = os.path.join(self._dataset_dir(), "hits", "images")
+            hits_lbl_dir = os.path.join(self._dataset_dir(), "hits", "labels")
             os.makedirs(hits_img_dir, exist_ok=True)
             os.makedirs(hits_lbl_dir, exist_ok=True)
 
@@ -274,7 +298,7 @@ class ProcessingWorker(QObject):
             ) as f:
                 f.write(f"{class_id} {x_center:.6f} {y_center:.6f} {w:.6f} {h:.6f}\n")
 
-            logger.info("✅ Đã trích xuất Dataset TRÚNG (Ảnh + Label) tại: auto_dataset/hits")
+            logger.info("✅ Đã trích xuất Dataset TRÚNG (Ảnh + Label) tại: auto_dataset/%s/hits" % self.weapon)
         except Exception as e:
             logger.warning(f"Không lưu được dataset trúng: {e}")
 
@@ -283,10 +307,10 @@ class ProcessingWorker(QObject):
         if not self.save_training_images:
             return
         try:
-            misses_dir = os.path.join(APP_DATA_DIR, "auto_dataset", "misses")
+            misses_dir = os.path.join(self._dataset_dir(), "misses")
             os.makedirs(misses_dir, exist_ok=True)
             cv2.imwrite(os.path.join(misses_dir, f"{timestamp}.jpg"), clean_frame)
-            logger.info("Đã lưu Dataset TRƯỢT tại: auto_dataset/misses")
+            logger.info("Đã lưu Dataset TRƯỢT tại: auto_dataset/%s/misses" % self.weapon)
         except Exception as e:
             logger.warning(f"Không lưu được dataset trượt: {e}")
 

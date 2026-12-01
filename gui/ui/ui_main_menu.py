@@ -285,6 +285,13 @@ class Ui_MainMenuWindow(object):
 
         button_size = QSize(s(370), s(62))
 
+        # B41 PRACTICE BUTTON
+        self.practice_button = QPushButton("LUYỆN TẬP B41", button_container)
+        self.practice_button.setObjectName("practiceButton")
+        self.practice_button.setMinimumSize(button_size)
+        self.practice_button.setCursor(Qt.PointingHandCursor)
+        buttons_layout.addWidget(self.practice_button)
+
         # TRUNG LIEN PRACTICE BUTTON
         self.trung_lien_button = QPushButton(
             "LUYỆN TẬP TRUNG LIÊN",

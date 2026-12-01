@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
 
 from config import APP_DATA_DIR
 from gui.ui.theme import COLORS
+from utils.weapons import MODEL_KEYS, WEAPON_LABELS
 from utils.branding import (
     DEFAULT_BRANDING,
     clamp_opacity,
@@ -44,8 +45,8 @@ PREVIEW_W, PREVIEW_H = 150, 96
 
 
 class SettingsDialog(QDialog):
-    # Đường dẫn file model .pt mới người dùng vừa chọn
-    model_update_requested = Signal(str)
+    # (loại súng, đường dẫn file model .pt mới người dùng vừa chọn)
+    model_update_requested = Signal(str, str)
 
     def __init__(self, config: dict, parent=None):
         super().__init__(parent)
@@ -154,16 +155,23 @@ class SettingsDialog(QDialog):
 
         model_box = QGroupBox("MODEL AI")
         model_layout = QVBoxLayout(model_box)
-        self.model_name_label = QLabel()
-        self.model_name_label.setWordWrap(True)
-        model_layout.addWidget(self.model_name_label)
-        self.model_button = QPushButton("Chọn file model AI mới (.pt)...")
-        self.model_button.setCursor(Qt.PointingHandCursor)
-        self.model_button.clicked.connect(self._choose_model)
-        model_layout.addWidget(self.model_button)
+        # Mỗi loại súng có model riêng: tên model hiện tại + nút chọn file mới
+        self.model_name_labels = {}
+        self.model_buttons = {}
+        for weapon, weapon_label in WEAPON_LABELS.items():
+            name_label = QLabel()
+            name_label.setWordWrap(True)
+            model_layout.addWidget(name_label)
+            button = QPushButton(self._model_button_text(weapon))
+            button.setCursor(Qt.PointingHandCursor)
+            button.clicked.connect(lambda _checked=False, w=weapon: self._choose_model(w))
+            model_layout.addWidget(button)
+            self.model_name_labels[weapon] = name_label
+            self.model_buttons[weapon] = button
         hint = QLabel(
             "Model được kiểm tra trước khi thay và áp dụng ngay, "
-            "không cần bấm Lưu hay mở lại phần mềm."
+            "không cần bấm Lưu hay mở lại phần mềm. "
+            "Hai loại súng không dùng chung một tên file model."
         )
         hint.setObjectName("hint")
         hint.setWordWrap(True)
@@ -392,43 +400,47 @@ class SettingsDialog(QDialog):
     # ------------------------------------------------------------------
     # MODEL AI
     # ------------------------------------------------------------------
-    def _choose_model(self):
+    @staticmethod
+    def _model_button_text(weapon: str) -> str:
+        return f"Chọn file model mới cho {WEAPON_LABELS[weapon]} (.pt)..."
+
+    def _choose_model(self, weapon: str):
         path, _ = QFileDialog.getOpenFileName(
-            self, "Chọn file model AI mới (.pt)", "", "Model YOLO (*.pt)"
+            self,
+            f"Chọn file model AI mới cho {WEAPON_LABELS[weapon]} (.pt)",
+            "",
+            "Model YOLO (*.pt)",
         )
         if not path:
             return
         self.set_model_busy(True)
-        self.model_update_requested.emit(path)
+        self.model_update_requested.emit(weapon, path)
 
     def _refresh_model_info(self):
         """Hiện tên model đang dùng và thời điểm file model được cập nhật gần nhất."""
-        name = self.config.get("yolo_model_name") or ""
-        if not name:
-            self.model_name_label.setText("Model hiện tại: (chưa cấu hình)")
-            return
-        path = os.path.join(APP_DATA_DIR, name)
-        if os.path.isfile(path):
-            updated = datetime.fromtimestamp(os.path.getmtime(path)).strftime(
-                "%d/%m/%Y %H:%M"
-            )
-            self.model_name_label.setText(
-                f"Model hiện tại: {name}\nCập nhật lần cuối: {updated}"
-            )
-        else:
-            self.model_name_label.setText(
-                f"Model hiện tại: {name}\n(Không tìm thấy file model)"
-            )
+        for weapon, label in self.model_name_labels.items():
+            title = f"Model {WEAPON_LABELS[weapon]}"
+            name = self.config.get(MODEL_KEYS[weapon]) or ""
+            if not name:
+                label.setText(f"{title}: (chưa cấu hình)")
+                continue
+            path = os.path.join(APP_DATA_DIR, name)
+            if os.path.isfile(path):
+                updated = datetime.fromtimestamp(os.path.getmtime(path)).strftime(
+                    "%d/%m/%Y %H:%M"
+                )
+                label.setText(f"{title}: {name}\nCập nhật lần cuối: {updated}")
+            else:
+                label.setText(f"{title}: {name}\n(Không tìm thấy file model)")
 
     def set_model_busy(self, busy: bool):
         """Khóa nút khi đang kiểm tra/nạp model để tránh bấm lặp hoặc đóng giữa chừng."""
         self._model_busy = busy
         if not busy:
             self._refresh_model_info()  # tên/ngày model có thể vừa thay đổi
-        self.model_button.setEnabled(not busy)
-        self.model_button.setText(
-            "ĐANG CẬP NHẬT..." if busy else "Chọn file model AI mới (.pt)..."
-        )
+        for weapon, button in self.model_buttons.items():
+            button.setEnabled(not busy)
+            button.setText("ĐANG CẬP NHẬT..." if busy else self._model_button_text(weapon))
         for button in (self.save_button, self.cancel_button, self.restore_button):
             button.setEnabled(not busy)
 

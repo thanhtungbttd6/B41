@@ -55,8 +55,8 @@ class AudioManager:
 
         sounds_dir = resource_path(os.path.join("assets", "sounds"))
 
-        # Load các file cứng: shot (dự phòng), miss, hit và tiếng nổ riêng của Trung liên
-        sound_names = ["shot", "miss", "hit", "trung_lien_shot"]
+        # Load các file cứng: shot, explosion (B41), miss, hit và tiếng nổ riêng của Trung liên
+        sound_names = ["shot", "explosion", "miss", "hit", "trung_lien_shot"]
 
         for name in sound_names:
             self._load_one_sound(sounds_dir, name, required=True)

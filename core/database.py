@@ -105,6 +105,12 @@ class DatabaseManager:
         shot_columns = [row[1] for row in self.cursor.fetchall()]
         if "burst_id" not in shot_columns:
             self.cursor.execute("ALTER TABLE shots ADD COLUMN burst_id INTEGER")
+        # Cột 'weapon' (loại súng của phiên: 'b41' / 'trung_lien'): phần mềm hợp nhất dùng
+        # chung một database cho cả hai loại súng. Phiên cũ chưa có thì để NULL.
+        self.cursor.execute("PRAGMA table_info(sessions)")
+        session_columns = [row[1] for row in self.cursor.fetchall()]
+        if "weapon" not in session_columns:
+            self.cursor.execute("ALTER TABLE sessions ADD COLUMN weapon TEXT")
         self.conn.commit()
 
     # ======================================================================
@@ -166,14 +172,19 @@ class DatabaseManager:
     # PHIÊN BẮN
     # ======================================================================
     def create_session(
-        self, soldier_id: int, exercise_name: str = "Bài bắn tự do", notes: str = ""
+        self,
+        soldier_id: int,
+        exercise_name: str = "Bài bắn tự do",
+        notes: str = "",
+        weapon: str | None = None,
     ) -> int | None:
         try:
             timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             self.cursor.execute(
-                "INSERT INTO sessions (soldier_id, session_date, exercise_name, notes) "
-                "VALUES (?, ?, ?, ?)",
-                (soldier_id, timestamp, exercise_name, notes),
+                "INSERT INTO sessions "
+                "(soldier_id, session_date, exercise_name, notes, weapon) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (soldier_id, timestamp, exercise_name, notes, weapon),
             )
             self.conn.commit()
             return self.cursor.lastrowid

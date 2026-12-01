@@ -36,10 +36,13 @@ from core.worker import ProcessingWorker
 from gui.windows.settings_dialog import SettingsDialog
 from gui.windows.main_menu_window import MainMenuWindow
 from gui.windows.manage_window import ManageWindow
+from gui.windows.practice_window import PracticeWindow
 from gui.windows.trung_lien_window import TrungLienWindow
+from utils.audio import AudioManager
 from utils.branding import save_config
 from utils.license_manager import verify_key
 from utils.resource_path import resource_path
+from utils.weapons import MODEL_KEYS, WEAPON_B41, WEAPON_TRUNG_LIEN
 
 log_file_path = os.path.join(APP_DATA_DIR, "app_log.txt")
 root_logger = logging.getLogger()
@@ -159,8 +162,9 @@ def check_or_request_license() -> bool:
 
 
 class ApplicationController(QMainWindow):
-    # Gửi đường dẫn file model mới sang worker (chạy ở luồng riêng)
-    model_update_requested = Signal(str)
+    # Gửi đường dẫn file model mới sang worker của từng loại súng (chạy ở luồng riêng)
+    b41_model_update_requested = Signal(str)
+    trung_lien_model_update_requested = Signal(str)
 
     def __init__(self):
         super().__init__()
@@ -174,24 +178,42 @@ class ApplicationController(QMainWindow):
             "background-color: #f8fafc;"
         )  # Màu nền sáng cho container chính
 
+        # Cơ sở dữ liệu DÙNG CHUNG cho cả hai loại súng: một chiến sĩ luyện được cả hai
         self.db = DatabaseManager()
 
+        # Mỗi loại súng có worker nhận diện (model AI) riêng, cùng chạy trên một luồng
         self.processing_thread = QThread()
-        self.processing_worker = ProcessingWorker(self.config)
+        self.b41_worker = ProcessingWorker(self.config, WEAPON_B41)
+        self.trung_lien_worker = ProcessingWorker(self.config, WEAPON_TRUNG_LIEN)
         self.bt_trigger = BluetoothTrigger()
 
         self.processing_thread.setObjectName("ProcessingThread")
-        self.processing_worker.moveToThread(self.processing_thread)
+        self.b41_worker.moveToThread(self.processing_thread)
+        self.trung_lien_worker.moveToThread(self.processing_thread)
+
+        # Một AudioManager dùng chung (chung kênh âm thanh nối tiếp)
+        self.audio_manager = AudioManager()
 
         self.main_menu = MainMenuWindow(self.config)
+        self.practice_screen = PracticeWindow(
+            worker=self.b41_worker,
+            trigger=self.bt_trigger,
+            config=self.config,
+            db=self.db,
+            audio_manager=self.audio_manager,
+        )
         self.trung_lien_screen = TrungLienWindow(
-            config=self.config, trigger=self.bt_trigger, db=self.db
+            config=self.config,
+            trigger=self.bt_trigger,
+            db=self.db,
+            audio_manager=self.audio_manager,
         )
         self.manage_screen = ManageWindow(self.config, self.db)
 
         self.stacked_widget = QStackedWidget()
         self.setCentralWidget(self.stacked_widget)
         self.stacked_widget.addWidget(self.main_menu)
+        self.stacked_widget.addWidget(self.practice_screen)
         self.stacked_widget.addWidget(self.trung_lien_screen)
         self.stacked_widget.addWidget(self.manage_screen)
         self.connect_signals()
@@ -248,8 +270,11 @@ class ApplicationController(QMainWindow):
         dest_assets_dir = os.path.join(APP_DATA_DIR, "assets")
         os.makedirs(dest_assets_dir, exist_ok=True)
 
-        model_filename = self.config.get("yolo_model_name")
-        if model_filename:
+        # Model AI của từng loại súng: chép model đóng gói sẵn nếu chưa có trong AppData
+        for model_key in MODEL_KEYS.values():
+            model_filename = self.config.get(model_key)
+            if not model_filename:
+                continue
             dest_model_path = os.path.join(APP_DATA_DIR, model_filename)
             if not os.path.exists(dest_model_path):
                 source_model_path = resource_path(
@@ -273,37 +298,68 @@ class ApplicationController(QMainWindow):
                         logging.error(f"Lỗi khi copy {filename}: {e}")
 
     def connect_signals(self):
+        self.main_menu.practice_button.clicked.connect(self.show_practice_screen)
         self.main_menu.trung_lien_button.clicked.connect(self.show_trung_lien_screen)
         self.main_menu.stats_button.clicked.connect(self.show_manage_screen)
         self.main_menu.settings_button.clicked.connect(self.open_settings)
+        self.practice_screen.gui.back_button.clicked.connect(self.show_main_menu)
         self.trung_lien_screen.back_button.clicked.connect(self.show_main_menu)
         self.manage_screen.ui.back_button.clicked.connect(self.show_main_menu)
         self.main_menu.exit_button.clicked.connect(self.close)
 
-        # Trung liên (phát một và liên thanh): gửi ảnh đến worker nhận diện và nhận kết quả
+        # Gửi ảnh đến worker nhận diện của ĐÚNG loại súng và nhận kết quả về đúng màn hình
+        self.practice_screen.request_processing.connect(self.b41_worker.process_image)
+        self.b41_worker.finished.connect(self.practice_screen.on_processing_finished)
         self.trung_lien_screen.request_processing.connect(
-            self.processing_worker.process_image
+            self.trung_lien_worker.process_image
         )
-        self.processing_worker.finished.connect(
+        self.trung_lien_worker.finished.connect(
             self.trung_lien_screen.on_processing_finished
         )
 
-        # Bóp cò: bắn đơn (Liên thanh tắt) dùng 'triggered' có cooldown;
-        # liên thanh (bật) dùng 'pressed'/'released' để bắn theo thời gian đè cò.
-        self.bt_trigger.triggered.connect(self.trung_lien_screen.on_trigger_single)
-        self.bt_trigger.pressed.connect(self.trung_lien_screen.on_trigger_pressed)
-        self.bt_trigger.released.connect(self.trung_lien_screen.on_trigger_released)
+        # Bóp cò: chỉ chuyển tín hiệu cho màn hình luyện tập đang mở
+        self.bt_trigger.triggered.connect(self.on_trigger_single)
+        self.bt_trigger.pressed.connect(self.on_trigger_pressed)
+        self.bt_trigger.released.connect(self.on_trigger_released)
 
         # Cập nhật model AI: chọn file ở luồng giao diện, nạp model ở luồng worker
-        self.model_update_requested.connect(self.processing_worker.reload_model)
-        self.processing_worker.model_update_finished.connect(
+        self.b41_model_update_requested.connect(self.b41_worker.reload_model)
+        self.trung_lien_model_update_requested.connect(
+            self.trung_lien_worker.reload_model
+        )
+        self.b41_worker.model_update_finished.connect(self.on_model_update_finished)
+        self.trung_lien_worker.model_update_finished.connect(
             self.on_model_update_finished
         )
+
+    # ------------------------------------------------------------------
+    # BÓP CÒ: định tuyến theo màn hình đang mở
+    # ------------------------------------------------------------------
+    def on_trigger_single(self):
+        screen = self.stacked_widget.currentWidget()
+        if screen is self.practice_screen:
+            self.practice_screen.capture_photo()
+        elif screen is self.trung_lien_screen:
+            self.trung_lien_screen.on_trigger_single()
+
+    def on_trigger_pressed(self):
+        if self.stacked_widget.currentWidget() is self.trung_lien_screen:
+            self.trung_lien_screen.on_trigger_pressed()
+
+    def on_trigger_released(self):
+        if self.stacked_widget.currentWidget() is self.trung_lien_screen:
+            self.trung_lien_screen.on_trigger_released()
+
+    def _request_model_update(self, weapon: str, path: str):
+        if weapon == WEAPON_B41:
+            self.b41_model_update_requested.emit(path)
+        else:
+            self.trung_lien_model_update_requested.emit(path)
 
     def open_settings(self):
         """Mở hộp thoại Cài đặt (thông tin hiển thị, hình ảnh, model AI)."""
         dialog = SettingsDialog(self.config, self)
-        dialog.model_update_requested.connect(self.model_update_requested)
+        dialog.model_update_requested.connect(self._request_model_update)
         self._settings_dialog = dialog
         try:
             accepted = dialog.exec() == QDialog.Accepted
@@ -339,6 +395,8 @@ class ApplicationController(QMainWindow):
 
     def cleanup_before_exit(self):
         # Ngắt camera (lưu nốt loạt liên thanh đang dở) và đóng phiên trống trước khi thoát
+        self.practice_screen.disconnect_camera()
+        self.practice_screen.abort_session_on_exit()
         self.trung_lien_screen.disconnect_camera()
         self.trung_lien_screen.abort_session_on_exit()
 
@@ -350,6 +408,10 @@ class ApplicationController(QMainWindow):
                 self.processing_thread.terminate()
         self.db.close()
 
+    def show_practice_screen(self):
+        self.practice_screen.start_camera()
+        self.stacked_widget.setCurrentWidget(self.practice_screen)
+
     def show_trung_lien_screen(self):
         self.trung_lien_screen.start_camera()
         self.stacked_widget.setCurrentWidget(self.trung_lien_screen)
@@ -359,7 +421,10 @@ class ApplicationController(QMainWindow):
         self.stacked_widget.setCurrentWidget(self.manage_screen)
 
     def show_main_menu(self):
-        if self.stacked_widget.currentWidget() == self.trung_lien_screen:
+        current_widget = self.stacked_widget.currentWidget()
+        if current_widget == self.practice_screen:
+            self.practice_screen.shutdown_components()
+        elif current_widget == self.trung_lien_screen:
             self.trung_lien_screen.shutdown_components()
 
         self.stacked_widget.setCurrentWidget(self.main_menu)

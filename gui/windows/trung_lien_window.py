@@ -19,6 +19,7 @@ from core.database import DatabaseManager, save_shot_image
 from utils.audio import AudioManager
 from utils.camera import Camera, find_available_cameras
 from utils.display import display_target_name
+from utils.weapons import WEAPON_TRUNG_LIEN
 
 from ..ui.ui_trung_lien import TrungLienGui
 
@@ -28,6 +29,8 @@ logger = logging.getLogger(__name__)
 class TrungLienWindow(QMainWindow):
     """Cửa sổ giao diện Trung liên: camera, zoom, hiệu chỉnh tâm, bắn đơn/liên thanh."""
 
+    WEAPON = WEAPON_TRUNG_LIEN
+
     # Gửi ảnh đến worker nhận diện (phát một và từng viên của loạt liên thanh)
     request_processing = Signal(np.ndarray, object, str)
 
@@ -36,7 +39,13 @@ class TrungLienWindow(QMainWindow):
     # Chu kỳ kiểm tra thời điểm bắn của liên thanh (ms)
     BURST_TICK_MS = 5
 
-    def __init__(self, config=None, trigger=None, db: DatabaseManager = None):
+    def __init__(
+        self,
+        config=None,
+        trigger=None,
+        db: DatabaseManager = None,
+        audio_manager: AudioManager | None = None,
+    ):
         super().__init__()
 
         self.config = config or {}
@@ -65,7 +74,8 @@ class TrungLienWindow(QMainWindow):
         self.video_timer = QTimer(self)
 
         # --- TRẠNG THÁI BẮN ---
-        self.audio_manager = AudioManager()
+        # Dùng chung một AudioManager với màn hình B41 (cùng kênh âm thanh)
+        self.audio_manager = audio_manager or AudioManager()
         self._screen_active = False
 
         # Mã phát bắn đơn đang chờ kết quả nhận diện (None = không chờ)
@@ -688,7 +698,7 @@ class TrungLienWindow(QMainWindow):
             )
             return
 
-        session_id = self.db.create_session(soldier["id"])
+        session_id = self.db.create_session(soldier["id"], weapon=self.WEAPON)
         if not session_id:
             QMessageBox.critical(
                 self, "Lỗi dữ liệu", "Không thể tạo phiên tập mới trong cơ sở dữ liệu."

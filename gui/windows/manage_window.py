@@ -25,6 +25,7 @@ from core.database import DatabaseManager
 from gui.ui.theme import COLORS
 from gui.ui.ui_manage import ManageGui
 from utils.display import display_target_name
+from utils.weapons import weapon_label
 
 logger = logging.getLogger(__name__)
 
@@ -332,6 +333,9 @@ class ManageWindow(QMainWindow):
                     date_text = date_obj.strftime("%H:%M - %d/%m/%Y")
                 except (ValueError, TypeError):
                     date_text = session["session_date"]
+                weapon_text = weapon_label(session.get("weapon"))
+                if weapon_text:
+                    date_text = f"{weapon_text}  ·  {date_text}"
                 item = QListWidgetItem(f"{name}\n{date_text}")
                 item.setData(Qt.UserRole, session["id"])
                 self.ui.history_list.addItem(item)
