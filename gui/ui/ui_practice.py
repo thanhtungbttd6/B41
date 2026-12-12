@@ -492,8 +492,10 @@ class MainGui(QWidget):
             max(9, scaled(10, self.scale_factor)),
         )
 
-        self.target_name_label = QLabel("Độ lệch: --")
+        self.target_name_label = QLabel("")
         self.target_name_label.setObjectName("targetNameLabel")
+        # Không hiển thị phần trăm/độ lệch số; chỉ giữ kết luận ngắn gọn.
+        self.target_name_label.hide()
 
         self.score_label = QLabel("Kết quả: --")
         self.score_label.setObjectName("scoreLabel")
@@ -552,11 +554,12 @@ class MainGui(QWidget):
         self.camera_view_label.setText(message)
 
     def update_results(self, offset_text, label, tone, result_frame):
-        """Hiển thị độ lệch, kết quả (Trúng tâm / Lệch ... / Trượt) và ảnh.
+        """Chỉ hiển thị kết luận: trúng tâm, lệch hướng hoặc trượt.
 
-        tone: "success" (trúng tâm), "warning" (lệch), "danger" (trượt), khác: không tô màu.
+        offset_text được giữ trong chữ ký để tương thích với PracticeWindow cũ,
+        nhưng không hiển thị phần trăm/độ lệch số trên giao diện.
         """
-        self.target_name_label.setText(f"Độ lệch: {offset_text}")
+        self.target_name_label.hide()
         self.score_label.setText(f"Kết quả: {label.upper()}")
 
         pad_v = scaled(6, self.scale_factor)

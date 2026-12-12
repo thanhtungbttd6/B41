@@ -27,21 +27,26 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_PARAMS = {
     # Lọc màu đỏ (HSV, OpenCV: H 0-179)
-    "hue_low": 10,
+    "hue_low": 25,
     "hue_high": 170,
-    "sat_min": 60,
-    "val_min": 50,
+    "sat_min": 28,
+    "val_min": 45,
     # Ngưỡng "trúng tâm" theo tỷ lệ bề dày thanh (0.25 = 1/4 bề dày thanh mỗi trục)
-    "tolerance_ratio": 0.25,
+    "tolerance_ratio": 0.30,
     # Ngưỡng tối thiểu theo điểm ảnh để tránh quá nhạy khi bia quá nhỏ trong ảnh
     "min_tolerance_px": 1.5,
     # Bề dày thanh nhỏ hơn mức này (điểm ảnh) thì coi là không đủ chi tiết để chấm
-    "min_bar_thickness_px": 4,
+    "min_bar_thickness_px": 5,
     # (Tùy chọn) kích thước thực để hiển thị độ lệch theo cm: bề dày thanh đỏ (cm)
     "bar_thickness_cm": 0,
     # Mặt bia trắng: độ lệch màu Lab tối đa so với màu giấy bia, và dự phòng khi không tách được
     "board_color_delta": 30,
     "board_fallback_margin": 0.35,
+    # Ngưỡng hình học tương đối, không phụ thuộc độ phân giải.
+    "bar_min_width_ratio": 0.25,
+    "bar_min_aspect": 3.5,
+    "triangle_center_tolerance": 0.18,
+
 }
 
 
@@ -55,7 +60,7 @@ def merge_params(user: dict | None) -> dict:
 
 
 # ----------------------------------------------------------------------
-# 1. KHỐI ĐỎ
+# 1. PHÂN ĐOẠN MÀU ĐỎ VÀ NHẬN DIỆN HAI THÀNH PHẦN ĐỘC LẬP
 # ----------------------------------------------------------------------
 def _odd(n: int) -> int:
     n = max(3, int(n))
@@ -63,213 +68,465 @@ def _odd(n: int) -> int:
 
 
 def red_mask(img_bgr: np.ndarray, p: dict) -> np.ndarray:
+    """Tách màu đỏ/hồng nhạt của bản in qua webcam.
+
+    Dùng dải Hue rộng hơn bản cũ vì webcam làm đỏ chuyển sang hồng và lệch Hue.
+    Không yêu cầu thanh ngang và tam giác phải liên thông.
+    """
     hsv = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2HSV)
-    h, s, v = hsv[..., 0], hsv[..., 1], hsv[..., 2]
+    h, s, v = cv2.split(hsv)
     mask = (
-        ((h <= p["hue_low"]) | (h >= p["hue_high"]))
-        & (s >= p["sat_min"])
-        & (v >= p["val_min"])
+        ((h <= int(p["hue_low"])) | (h >= int(p["hue_high"])))
+        & (s >= int(p["sat_min"]))
+        & (v >= int(p["val_min"]))
     ).astype(np.uint8) * 255
-    # Chỉ lấp lỗ nhỏ (không "mở" ảnh để khỏi cắt mất đỉnh tam giác khi bia nhỏ trong ảnh);
-    # nhiễu lẻ được loại theo diện tích cụm ở bước sau.
-    mask = cv2.morphologyEx(
-        mask, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+
+    # Chỉ đóng các khe nhiễu rất nhỏ; không dùng dilation lớn làm dính tay/áo.
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+    return cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
+
+
+def _component_records(mask: np.ndarray, min_area: int = 25):
+    n, labels, stats, centroids = cv2.connectedComponentsWithStats(mask, 8)
+    out = []
+    for i in range(1, n):
+        x, y, w, h, area = map(int, stats[i])
+        if area < min_area or w < 2 or h < 2:
+            continue
+        out.append({
+            "label": i, "bbox": (x, y, w, h), "area": area,
+            "centroid": centroids[i].astype(np.float32),
+            "mask": (labels == i).astype(np.uint8) * 255,
+        })
+    return out
+
+
+def _principal_axis(points: np.ndarray):
+    pts = points.astype(np.float32)
+    if len(pts) < 5:
+        return None
+    mean = pts.mean(axis=0)
+    cov = np.cov((pts - mean).T)
+    vals, vecs = np.linalg.eigh(cov)
+    axis = vecs[:, int(np.argmax(vals))].astype(np.float32)
+    axis /= max(float(np.linalg.norm(axis)), 1e-6)
+    if axis[0] < 0:
+        axis = -axis
+    normal = np.array([-axis[1], axis[0]], dtype=np.float32)
+    return mean, axis, normal
+
+
+def _find_bar(components, image_shape, p):
+    h_img, w_img = image_shape[:2]
+    candidates = []
+    min_width = max(18.0, float(w_img) * float(p["bar_min_width_ratio"]))
+    for comp in components:
+        x, y, w, h = comp["bbox"]
+        aspect = w / max(float(h), 1.0)
+        if w < min_width or aspect < float(p["bar_min_aspect"]):
+            continue
+        if h < max(4, int(p["min_bar_thickness_px"])) or h > 0.16 * w:
+            continue
+        if comp["area"] < 0.10 * w * h:
+            continue
+        if y < 0.05 * h_img or y > 0.88 * h_img:
+            continue
+        # Thanh đỏ thường là thành phần dài nhất có tỷ lệ hình chữ nhật cao.
+        fill = comp["area"] / max(float(w * h), 1.0)
+        score = (w / w_img) * min(aspect / 8.0, 1.5) * (0.5 + fill)
+        candidates.append((score, comp))
+    return max(candidates, key=lambda item: item[0])[1] if candidates else None
+
+
+def _find_triangle(components, bar, axis, normal, p):
+    bx, by, bw, bh = bar["bbox"]
+    bar_center = bar["centroid"]
+    bar_len = float(bw)
+    tol_u = float(p["triangle_center_tolerance"]) * bar_len
+    candidates = []
+
+    for comp in components:
+        if comp is bar:
+            continue
+        x, y, w, h = comp["bbox"]
+        if w > 0.42 * bar_len or h > 0.35 * bar_len:
+            continue
+        if w < max(5, 0.035 * bar_len) or h < max(4, 0.025 * bar_len):
+            continue
+        ratio = w / max(float(h), 1.0)
+        if not 0.42 <= ratio <= 2.2:
+            continue
+
+        delta = comp["centroid"] - bar_center
+        along = float(np.dot(delta, axis))
+        down = float(np.dot(delta, normal))
+        if abs(along) > tol_u:
+            continue
+        # Tam giác nằm dưới thanh; cho phép một khe trắng nhỏ giữa hai hình.
+        if down < -0.02 * bar_len or down > 0.30 * bar_len:
+            continue
+
+        fill = comp["area"] / max(float(w * h), 1.0)
+        center_score = abs(along) / max(tol_u, 1.0)
+        vertical_score = abs(down - (0.5 * bh + 0.08 * bar_len)) / max(0.20 * bar_len, 1.0)
+        score = 2.0 * center_score + vertical_score + abs(0.65 - fill)
+        candidates.append((score, comp))
+
+    return min(candidates, key=lambda item: item[0])[1] if candidates else None
+
+
+def _triangle_apex(triangle_mask: np.ndarray, axis: np.ndarray, down: np.ndarray):
+    """Ước lượng đỉnh hình học của tam giác, kể cả khi pixel ở chóp bị nhạt/mất.
+
+    Webcam thường làm các pixel sát đầu chóp hòa với nền trắng. Vì vậy không lấy
+    pixel đỏ cao nhất làm tâm ngay. Ta fit hai cạnh xiên của tam giác rồi lấy giao
+    điểm của hai đường thẳng; nếu fit không đủ tin cậy thì dùng đỉnh mask làm dự phòng.
+    """
+    ys, xs = np.nonzero(triangle_mask)
+    if len(xs) < 12:
+        return None
+
+    pts = np.column_stack((xs, ys)).astype(np.float64)
+    origin = pts.mean(axis=0)
+    u = (pts - origin) @ axis.astype(np.float64)
+    v = (pts - origin) @ down.astype(np.float64)
+
+    v_min, v_max = np.percentile(v, [1.0, 99.0])
+    height = float(v_max - v_min)
+    if height < 5.0:
+        return None
+
+    # Fallback: cực trị trên mask. Luôn có nếu component đủ lớn.
+    top_band = max(1.0, 0.06 * height)
+    top_sel = v <= (v_min + top_band)
+    fallback_u = float(np.median(u[top_sel])) if np.any(top_sel) else float(u[np.argmin(v)])
+    fallback = origin + axis * fallback_u + down * v_min
+
+    # Lấy biên trái/phải theo từng lát ngang trong phần thân tam giác.
+    # Bỏ 12% đầu và 12% đáy để tránh chóp cụt, chân tam giác và nhiễu.
+    step = max(1.0, height / 40.0)
+    bins = np.arange(v_min + 0.12 * height, v_max - 0.12 * height, step)
+    left_edge, right_edge = [], []
+
+    for lo in bins:
+        sel = (v >= lo) & (v < lo + step)
+        if int(np.count_nonzero(sel)) < 3:
+            continue
+        vv = float(np.mean(v[sel]))
+        left_edge.append((vv, float(np.percentile(u[sel], 10))))
+        right_edge.append((vv, float(np.percentile(u[sel], 90))))
+
+    if len(left_edge) < 8:
+        return fallback.astype(np.float32)
+
+    left = np.asarray(left_edge, dtype=np.float64)
+    right = np.asarray(right_edge, dtype=np.float64)
+
+    try:
+        m_left, b_left = np.polyfit(left[:, 0], left[:, 1], 1)
+        m_right, b_right = np.polyfit(right[:, 0], right[:, 1], 1)
+    except (ValueError, np.linalg.LinAlgError):
+        return fallback.astype(np.float32)
+
+    # Hai cạnh phải chụm về phía đỉnh; đường song song hoặc phân kỳ là không hợp lệ.
+    denom = m_left - m_right
+    if denom >= -0.12 or abs(denom) < 1e-6:
+        return fallback.astype(np.float32)
+
+    v_apex = (b_right - b_left) / denom
+    u_apex = m_left * v_apex + b_left
+
+    # Chỉ chấp nhận giao điểm ở gần đầu trên của tam giác, không cho phép ngoại suy xa.
+    if not (v_min - 0.38 * height <= v_apex <= v_min + 0.12 * height):
+        return fallback.astype(np.float32)
+
+    # Đỉnh phải nằm gần trục giữa của tam giác.
+    if abs(u_apex) > 0.28 * max(float(np.ptp(u)), 1.0):
+        return fallback.astype(np.float32)
+
+    apex = origin + axis * u_apex + down * v_apex
+    return apex.astype(np.float32)
+
+
+def _triangle_outline(triangle_mask: np.ndarray):
+    """Đường bao đa giác gọn của tam giác để hiển thị debug nhẹ."""
+    contours, _ = cv2.findContours(triangle_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if not contours:
+        return None
+    contour = max(contours, key=cv2.contourArea)
+    perimeter = cv2.arcLength(contour, True)
+    approx = cv2.approxPolyDP(contour, max(1.0, 0.018 * perimeter), True)
+    if len(approx) < 3:
+        approx = cv2.approxPolyDP(contour, max(0.5, 0.008 * perimeter), True)
+    return approx.reshape(-1, 2).astype(np.int32)
+
+
+
+def _refine_triangle_mask(img_bgr: np.ndarray, bar: dict, tri: dict,
+                          axis: np.ndarray, down: np.ndarray) -> np.ndarray:
+    """Phục hồi toàn bộ vùng mực tam giác bằng màu tham chiếu lấy từ thanh đỏ.
+
+    Mask HSV ban đầu thường chỉ giữ lõi hồng của tam giác và bỏ mất viền/đầu chóp
+    do màu nhạt, nén webcam hoặc bóng. Hàm này chỉ tìm trong ROI hình học hẹp
+    ngay dưới thanh, nên màu nền/da tay ít có cơ hội lọt vào.
+    """
+    h_img, w_img = img_bgr.shape[:2]
+    bx, by, bw, bh = bar["bbox"]
+    bar_points_y, bar_points_x = np.nonzero(bar["mask"])
+    if len(bar_points_x) < 20:
+        return tri["mask"]
+
+    bar_points = np.column_stack((bar_points_x, bar_points_y)).astype(np.float32)
+    bar_center = bar["centroid"].astype(np.float32)
+    bar_v = (bar_points - bar_center) @ down
+    v_bar_bottom = float(np.percentile(bar_v, 99.0))
+    bar_len = float(bw)
+
+    # Mẫu màu lấy ở lõi thanh ngang, tránh viền in đậm.
+    eroded = cv2.erode(
+        bar["mask"],
+        cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)),
+        iterations=1,
     )
-    return mask
+    sample_y, sample_x = np.nonzero(eroded)
+    if len(sample_x) < 12:
+        sample_y, sample_x = np.nonzero(bar["mask"])
+    if len(sample_x) < 12:
+        return tri["mask"]
+
+    lab = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2LAB)
+    samples = lab[sample_y, sample_x].astype(np.float32)
+    ref = np.median(samples, axis=0)
+    ref_a = float(ref[1])
+
+    # Tạo ROI xoay theo trục thanh, bao trùm vùng tam giác kể cả khi có khe trắng.
+    u_limit = 0.24 * bar_len
+    v_min = v_bar_bottom + 0.030 * bar_len
+    v_max = v_bar_bottom + 0.34 * bar_len
+    corners = np.array([
+        bar_center + axis * u + down * v
+        for u, v in [(-u_limit, v_min), (u_limit, v_min),
+                     (u_limit, v_max), (-u_limit, v_max)]
+    ], dtype=np.float32)
+    x0 = max(0, int(np.floor(corners[:, 0].min())) - 2)
+    y0 = max(0, int(np.floor(corners[:, 1].min())) - 2)
+    x1 = min(w_img, int(np.ceil(corners[:, 0].max())) + 3)
+    y1 = min(h_img, int(np.ceil(corners[:, 1].max())) + 3)
+    if x1 <= x0 or y1 <= y0:
+        return tri["mask"]
+
+    yy, xx = np.mgrid[y0:y1, x0:x1]
+    coords = np.stack((xx, yy), axis=-1).astype(np.float32)
+    rel = coords - bar_center
+    u = rel @ axis
+    v = rel @ down
+    roi = (
+        (np.abs(u) <= u_limit)
+        & (v >= v_min)
+        & (v <= v_max)
+    )
+
+    crop_lab = lab[y0:y1, x0:x1].astype(np.float32)
+    delta = np.linalg.norm(crop_lab - ref.reshape(1, 1, 3), axis=2)
+    # Lab b channel is retained as a weak guard against grey/white background.
+    a_channel = crop_lab[:, :, 1]
+    color_match = (delta <= 52.0) & (a_channel >= max(132.0, ref_a - 30.0))
+
+    # Hue path is a fallback for saturated red pixels whose brightness differs
+    # from the bar's median; the ROI keeps this local to the expected triangle.
+    hsv = cv2.cvtColor(img_bgr[y0:y1, x0:x1], cv2.COLOR_BGR2HSV)
+    hh, ss, vv = cv2.split(hsv)
+    red_hue = ((hh <= 25) | (hh >= 170)) & (ss >= 18) & (vv >= 35)
+    local = ((color_match | red_hue) & roi).astype(np.uint8) * 255
+
+    # Close small holes/gaps in the printed ink; keep kernel modest to avoid
+    # moving the apex or merging the triangle with unrelated objects.
+    k = max(3, int(round(bar_len * 0.018)))
+    if k % 2 == 0:
+        k += 1
+    k = min(k, 9)
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
+    local = cv2.morphologyEx(local, cv2.MORPH_CLOSE, kernel, iterations=1)
+
+    contours, _ = cv2.findContours(local, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    candidates = []
+    expected_u = 0.0
+    for contour in contours:
+        area = float(cv2.contourArea(contour))
+        if area < max(18.0, 0.00025 * bar_len * bar_len):
+            continue
+        rx, ry, rw, rh = cv2.boundingRect(contour)
+        if rw < 0.035 * bar_len or rh < 0.025 * bar_len:
+            continue
+        if rw > 0.42 * bar_len or rh > 0.35 * bar_len:
+            continue
+        if rw / max(float(rh), 1.0) < 0.42 or rw / max(float(rh), 1.0) > 2.2:
+            continue
+        moments = cv2.moments(contour)
+        if abs(moments["m00"]) < 1e-6:
+            continue
+        cx = x0 + moments["m10"] / moments["m00"]
+        cy = y0 + moments["m01"] / moments["m00"]
+        du = float(np.dot(np.array([cx, cy]) - bar_center, axis))
+        dv = float(np.dot(np.array([cx, cy]) - bar_center, down))
+        if abs(du) > 0.18 * bar_len:
+            continue
+        if not (v_bar_bottom - 0.02 * bar_len <= dv <= v_bar_bottom + 0.30 * bar_len):
+            continue
+        # Prefer a substantial, centered triangular component, not isolated speckles.
+        score = area - abs(du) * bar_len * 0.015
+        candidates.append((score, contour))
+
+    if not candidates:
+        return tri["mask"]
+
+    contour = max(candidates, key=lambda item: item[0])[1]
+    filled = np.zeros((h_img, w_img), dtype=np.uint8)
+    shifted = contour.copy()
+    shifted[:, 0, 0] += x0
+    shifted[:, 0, 1] += y0
+    cv2.drawContours(filled, [shifted], -1, 255, thickness=cv2.FILLED)
+
+    # Keep the refined mask only when it meaningfully expands the original
+    # detected component and remains spatially close to it.
+    old_area = max(int(np.count_nonzero(tri["mask"])), 1)
+    new_area = int(np.count_nonzero(filled))
+    if new_area < old_area * 1.10 or new_area > old_area * 8.0:
+        return tri["mask"]
+    return filled
 
 
-# ----------------------------------------------------------------------
-# 2. PHÂN TÍCH HÌNH DẠNG: THANH + TAM GIÁC
-# ----------------------------------------------------------------------
-def _row_profile(u, v, nb):
-    """Bề rộng và đường tâm theo từng hàng (mỗi hàng dày 1 điểm ảnh theo trục v)."""
-    idx = np.clip(v.astype(np.int64), 0, nb - 1)
-    cnt = np.bincount(idx, minlength=nb).astype(np.float64)
-    umin = np.full(nb, np.inf)
-    umax = np.full(nb, -np.inf)
-    np.minimum.at(umin, idx, u)
-    np.maximum.at(umax, idx, u)
-    width = np.where(cnt > 0, umax - umin + 1.0, 0.0)
-    mid = np.where(cnt > 0, (umax + umin) / 2.0, np.nan)
-    return width, mid
 
-
-def _analyze_orientation(pts, c0, theta, sign, p):
-    """Thử một hướng (trục u = theta, 'xuống' = sign * pháp tuyến). Trả về dict hoặc None."""
-    u_dir = np.array([math.cos(theta), math.sin(theta)])
-    n_dir = np.array([-math.sin(theta), math.cos(theta)]) * sign
-    rel = pts - c0
-    u = rel @ u_dir
-    v = rel @ n_dir
-    vmin = v.min()
-    v0 = v - vmin
-    nb = int(math.floor(v0.max())) + 1
-    if nb < 8:
+def _triangle_outline_geometry(triangle_mask: np.ndarray, axis: np.ndarray,
+                               down: np.ndarray, apex: np.ndarray):
+    """Tạo viền tam giác hình học: đỉnh fit + hai đầu đáy, không bám contour răng cưa."""
+    ys, xs = np.nonzero(triangle_mask)
+    if len(xs) < 8:
         return None
-    width, mid = _row_profile(u, v0, nb)
-
-    ref_w = np.percentile(width[width > 0], 92)
-    if ref_w < 6:
+    pts = np.column_stack((xs, ys)).astype(np.float32)
+    rel = pts - apex.reshape(1, 2)
+    u = rel @ axis
+    v = rel @ down
+    v_base = float(np.percentile(v, 97))
+    height = max(float(np.percentile(v, 97) - np.percentile(v, 3)), 1.0)
+    band = max(1.0, 0.07 * height)
+    base = u[v >= v_base - band]
+    if len(base) < 3:
+        base = u[v >= np.percentile(v, 85)]
+    if len(base) < 2:
         return None
-    w_s = width
-    full = w_s >= 0.82 * ref_w
-    first = int(np.argmax(full))
-    if not full[first]:
-        return None
-    # khối thanh = chuỗi hàng liên tục đầu tiên có bề rộng gần cực đại
-    end = first
-    while end + 1 < nb and full[end + 1]:
-        end += 1
-    # cho phép "răng cưa" 1-2 hàng do xoay lệch vài phần mười độ
-    while end + 3 < nb and (full[end + 2] or full[end + 3]) and w_s[end + 1] >= 0.6 * ref_w:
-        end += 1
-    bar_rows = end - first + 1
-    # thanh phải nằm sát đầu của hình (không có gì phía trên)
-    if first > 0.06 * nb + 2:
-        return None
-    thickness = float(bar_rows)
-    if thickness < p["min_bar_thickness_px"]:
-        return None
-
-    # Hàng chuyển tiếp (cạnh dưới thanh chỉ phủ một phần hàng điểm ảnh): tính phần
-    # lẻ vào bề dày thanh (độ chính xác dưới điểm ảnh) rồi bỏ khỏi đuôi tam giác.
-    tail_start = end + 1
-    n_transition = 0
-    for _ in range(2):
-        if tail_start + 2 < nb and width[tail_start] > 2.0 * width[tail_start + 1] + 3:
-            tail_start += 1
-            n_transition += 1
-    tail_len = nb - tail_start
-    if tail_len < max(3, int(0.25 * thickness)):
-        return None
-    tail_w = width[tail_start:nb]
-    tail_mid = mid[tail_start:nb]
-    ys = np.arange(tail_len, dtype=np.float64)
-    # bỏ 1 hàng cuối (viền nhòe) khi khớp
-    n_fit = max(3, tail_len - 1)
-    ys_f, w_f, m_f = ys[:n_fit], tail_w[:n_fit], tail_mid[:n_fit]
-    good = w_f > 0
-    if good.sum() < 3:
-        return None
-    ys_f, w_f, m_f = ys_f[good], w_f[good], m_f[good]
-    slope, intercept = np.polyfit(ys_f, w_f, 1)
-    if slope <= 0.05:
-        return None  # bề rộng phải tăng dần từ đỉnh xuống đáy tam giác
-    pred = slope * ys_f + intercept
-    ss_res = float(np.sum((w_f - pred) ** 2))
-    ss_tot = float(np.sum((w_f - w_f.mean()) ** 2)) + 1e-9
-    r2 = 1.0 - ss_res / ss_tot
-    if r2 < 0.85:
-        return None
-    # đỉnh tam giác (bề rộng ngoại suy = 0) phải chạm đáy thanh
-    apex_offset = -intercept / slope  # tính từ hàng đầu của đuôi
-    if abs(apex_offset) > 0.5 * thickness + 4:
-        return None
-    base_w = slope * (tail_len - 1) + intercept
-    if base_w < 0.3 * thickness or base_w > 1.6 * ref_w:
-        return None
-    if tail_len < 0.25 * thickness or tail_len > 4.0 * thickness:
-        return None
-
-    # đường tâm tam giác (khớp tuyến tính) -> hoành độ tại đáy thanh
-    if len(ys_f) >= 4:
-        skip = max(1, len(ys_f) // 6)
-        ms, mi = np.polyfit(ys_f[skip:], m_f[skip:], 1)
-        u_center = mi + ms * (-0.5)  # đáy thanh nằm ngay trước hàng đầu của đuôi
-    else:
-        u_center = float(np.median(m_f))
-
-    # Cạnh dưới của thanh theo DIỆN TÍCH (chính xác dưới điểm ảnh, không phụ thuộc ngưỡng
-    # tại hàng viền bị nhòe): bề dày = diện tích thanh / bề rộng thanh.
-    transition_tail = sum(max(0.0, intercept - slope * k) for k in range(1, n_transition + 1))
-    bar_area = float(width[:tail_start].sum()) - transition_tail
-    thickness = max(1.0, bar_area / ref_w)
-    top_edge = vmin - 0.5 + (1.0 - min(1.0, width[0] / ref_w))
-    v_bottom = top_edge + thickness
-    center = c0 + u_dir * u_center + n_dir * v_bottom
-    quality = r2 - 0.02 * abs(apex_offset) / max(thickness, 1.0)
-    return {
-        "center": center,
-        "thickness": thickness,
-        "bar_length": float(ref_w),
-        "tail_height": float(tail_len),
-        "tail_base": float(base_w),
-        "down": n_dir,
-        "axis": u_dir,
-        "quality": float(quality),
-        "r2": float(r2),
-    }
-
-
-def _candidate_angles(pts: np.ndarray) -> list:
-    """Các góc nghi là hướng của thanh: cạnh dài nhất của đường viền và hướng chữ nhật bao nhỏ nhất."""
-    angles = []
-    (_, _), (_, _), ang = cv2.minAreaRect(pts.astype(np.float32))
-    angles.append(math.radians(ang))
-    hull = cv2.convexHull(pts.astype(np.float32))
-    poly = cv2.approxPolyDP(hull, 0.01 * cv2.arcLength(hull, True), True).reshape(-1, 2)
-    edges = []
-    for k in range(len(poly)):
-        a, b = poly[k], poly[(k + 1) % len(poly)]
-        edges.append((float(np.hypot(*(b - a))), math.atan2(b[1] - a[1], b[0] - a[0])))
-    edges.sort(reverse=True)
-    angles.extend(a for _, a in edges[:3])
-    return angles
-
-
-def _analyze_group(pts: np.ndarray, p: dict):
-    if len(pts) < 40:
-        return None
-    c0 = pts.mean(0)
-    best, best_theta = None, None
-    for base in _candidate_angles(pts):
-        for k in range(4):
-            theta = base + k * math.pi / 2
-            cand = _analyze_orientation(pts, c0, theta, 1.0, p)
-            if cand and (best is None or cand["quality"] > best["quality"]):
-                best, best_theta = cand, theta
-    if best is None:
-        return None
-    # tinh chỉnh góc quanh nghiệm tốt nhất (bước nhỏ) để cạnh thanh thẳng hàng với lưới hàng điểm ảnh
-    for step_deg in (1.0, 0.25):
-        center_theta = best_theta
-        for d in range(-4, 5):
-            if d == 0:
-                continue
-            theta = center_theta + math.radians(d * step_deg)
-            cand = _analyze_orientation(pts, c0, theta, 1.0, p)
-            if cand and cand["quality"] > best["quality"]:
-                best, best_theta = cand, theta
-    return best
+    left_u, right_u = np.percentile(base, [5, 95])
+    left = apex + axis * float(left_u) + down * v_base
+    right = apex + axis * float(right_u) + down * v_base
+    poly = np.vstack([apex, right, left])
+    return np.round(poly).astype(np.int32)
 
 
 def find_red_target(img_bgr: np.ndarray, params: dict | None = None):
-    """Tìm khối đỏ (thanh + tam giác). Trả về dict (xem _analyze_orientation) hoặc None."""
+    """Nhận diện thanh ngang và tam giác riêng biệt; tâm là đỉnh tam giác."""
+    if img_bgr is None or img_bgr.size == 0:
+        return None
     p = merge_params(params)
     mask = red_mask(img_bgr, p)
-    h, w = mask.shape
-    # Nối các mảnh gần nhau (đỉnh tam giác chỉ chạm thanh tại một điểm)
-    k = _odd(0.004 * max(h, w))
-    joined = cv2.dilate(mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k)))
-    n, labels, stats, _ = cv2.connectedComponentsWithStats(joined)
-    candidates = []
-    for i in range(1, n):
-        if stats[i, cv2.CC_STAT_AREA] < 60:
-            continue
-        group = (labels == i) & (mask > 0)
-        ys, xs = np.nonzero(group)
-        if len(xs) < 40:
-            continue
-        pts = np.column_stack([xs, ys]).astype(np.float64)
-        result = _analyze_group(pts, p)
-        if result:
-            result["group_mask"] = group
-            result["area"] = int(len(xs))
-            candidates.append(result)
-    if not candidates:
+    components = _component_records(mask, min_area=25)
+
+    bar = _find_bar(components, img_bgr.shape, p)
+    if bar is None:
+        logger.debug("Không tìm thấy thành phần thanh ngang.")
         return None
-    # Ưu tiên cụm hợp lệ có diện tích lớn nhất (chống nhiễu đỏ nhỏ)
-    return max(candidates, key=lambda c: c["area"])
+
+    bx, by, bw, bh = bar["bbox"]
+    bar_points_y, bar_points_x = np.nonzero(bar["mask"])
+    bar_points = np.column_stack((bar_points_x, bar_points_y)).astype(np.float32)
+    basis = _principal_axis(bar_points)
+    if basis is None:
+        return None
+    bar_center, axis, normal = basis
+
+    # Xác định phía tam giác bằng cách thử hai pháp tuyến, không giả định ảnh luôn thẳng.
+    tri_pos = _find_triangle(components, bar, axis, normal, p)
+    tri_neg = _find_triangle(components, bar, axis, -normal, p)
+    if tri_pos is None and tri_neg is None:
+        logger.debug("Tìm thấy thanh ngang nhưng không tìm thấy tam giác tương ứng.")
+        return None
+    if tri_pos is not None and tri_neg is not None:
+        tri = tri_pos if tri_pos["area"] >= tri_neg["area"] else tri_neg
+        down = normal if tri is tri_pos else -normal
+    elif tri_pos is not None:
+        tri, down = tri_pos, normal
+    else:
+        tri, down = tri_neg, -normal
+
+    refined_mask = _refine_triangle_mask(img_bgr, bar, tri, axis, down)
+    if refined_mask is not tri["mask"]:
+        tri = dict(tri)
+        tri["mask"] = refined_mask
+        ys_ref, xs_ref = np.nonzero(refined_mask)
+        if len(xs_ref):
+            tri["bbox"] = (
+                int(xs_ref.min()), int(ys_ref.min()),
+                int(xs_ref.max() - xs_ref.min() + 1),
+                int(ys_ref.max() - ys_ref.min() + 1),
+            )
+            tri["area"] = int(len(xs_ref))
+
+    apex_fit = _triangle_apex(tri["mask"], axis, down)
+    if apex_fit is None:
+        return None
+
+    # Điểm chuẩn hình học: tâm cạnh dưới của thanh ngang.
+    # Đỉnh tam giác phải nằm ngay dưới tâm này; cho phép khe trắng nhỏ do in/nhòe.
+    rel_bar_for_anchor = bar_points - bar_center
+    bar_v_bottom = float(np.percentile(rel_bar_for_anchor @ down, 99.0))
+    apex_anchor = bar_center + down * bar_v_bottom
+    fit_delta = apex_fit - apex_anchor
+    fit_u = float(np.dot(fit_delta, axis))
+    fit_v = float(np.dot(fit_delta, down))
+
+    # Chỉ nhận giao điểm hai cạnh nếu nằm gần đúng vùng nối hình học.
+    # Nếu mask thiếu cạnh/chóp khiến phép ngoại suy đi quá xa, dùng anchor của thanh.
+    max_u = 0.055 * float(bw)
+    min_v = -0.004 * float(bw)
+    max_v = 0.045 * float(bw)
+    if abs(fit_u) <= max_u and min_v <= fit_v <= max_v:
+        apex = apex_fit.astype(np.float32)
+    else:
+        # Chóp thật nằm trên trục giữa thanh; chỉ cho phép khe trắng nhỏ phía dưới.
+        safe_v = float(np.clip(fit_v, 0.0, 0.025 * float(bw)))
+        apex = (apex_anchor + down * safe_v).astype(np.float32)
+
+    # Bề dày thanh lấy theo hình chiếu vuông góc với trục thanh.
+    rel_bar = bar_points - bar_center
+    thickness = float(np.percentile(np.abs(rel_bar @ down), 98) * 2.0 + 1.0)
+    if thickness < float(p["min_bar_thickness_px"]):
+        return None
+
+    group_mask = cv2.bitwise_or(bar["mask"], tri["mask"]) > 0
+    area = int(np.count_nonzero(group_mask))
+    tri_points_y, tri_points_x = np.nonzero(tri["mask"])
+    tri_points = np.column_stack((tri_points_x, tri_points_y)).astype(np.float32)
+    tri_proj = (tri_points - apex) @ down
+    tail_height = float(max(1.0, np.percentile(tri_proj, 98)))
+
+    # Trả các khóa tương thích với find_board/evaluate_shot/draw_result.
+    return {
+        "center": apex.astype(np.float32),  # TÂM = đỉnh tam giác thực tế
+        "thickness": thickness,
+        "bar_length": float(bw),
+        "tail_height": tail_height,
+        "tail_base": float(tri["bbox"][2]),
+        "down": down.astype(np.float32),
+        "axis": axis.astype(np.float32),
+        "quality": float(min(1.0, (bar["area"] / max(bw * bh, 1)) * 0.55
+                              + (tri["area"] / max(tri["bbox"][2] * tri["bbox"][3], 1)) * 0.45)),
+        "r2": 0.0,
+        "group_mask": group_mask,
+        "area": area,
+        "bar_bbox": bar["bbox"],
+        "triangle_bbox": tri["bbox"],
+        "triangle_outline": _triangle_outline_geometry(tri["mask"], axis, down, apex),
+        "apex": (float(apex[0]), float(apex[1])),
+    }
 
 
 # ----------------------------------------------------------------------
@@ -340,7 +597,7 @@ def find_board(img_bgr: np.ndarray, target: dict, params: dict | None = None):
     L, th, tail = target["bar_length"], target["thickness"], target["tail_height"]
     m = p["board_fallback_margin"] * L
     c = target["center"]
-    # vị trí tương đối theo hệ trục (u dọc thanh, n hướng xuống) so với tâm (đáy thanh)
+    # Tâm là đỉnh tam giác; vùng ước lượng kéo lên qua thanh và xuống qua tam giác.
     u0, u1 = -L / 2 - m, L / 2 + m
     v0, v1 = -th - m, tail + m
     corners = [c + u_dir * a + n_dir * b for a, b in ((u0, v0), (u1, v0), (u1, v1), (u0, v1))]
@@ -455,39 +712,25 @@ def offset_text(result: dict, bar_thickness_cm: float = 0) -> str:
 # 5. VẼ ẢNH KẾT QUẢ
 # ----------------------------------------------------------------------
 def draw_result(img_bgr: np.ndarray, result: dict) -> np.ndarray:
-    """Vẽ mặt bia, tâm, điểm ngắm và mũi tên độ lệch lên bản sao của ảnh."""
+    """Ảnh kết quả tối giản: viền tam giác nhận diện và một điểm xanh tại tọa độ phát."""
     out = img_bgr.copy()
     h, w = out.shape[:2]
-    s = max(1.0, max(h, w) / 640.0)          # hệ số co giãn nét vẽ theo độ phân giải
-    thick = max(1, int(round(1.5 * s)))
+    scale = max(1.0, max(h, w) / 640.0)
 
-    board = result.get("board")
-    if board is not None:
-        color = (0, 200, 0) if result.get("board_source") == "detected" else (0, 170, 255)
-        cv2.polylines(out, [np.round(board).astype(np.int32).reshape(-1, 1, 2)], True, color, thick)
+    target = result.get("target") or {}
+    triangle_outline = target.get("triangle_outline")
+    if triangle_outline is not None:
+        poly = np.asarray(triangle_outline, dtype=np.int32).reshape(-1, 1, 2)
+        if len(poly) >= 3:
+            # Viền mảnh, màu cyan nhạt để phân biệt với điểm phát màu xanh lá.
+            cv2.polylines(out, [poly], True, (210, 205, 90), max(1, int(round(scale))), cv2.LINE_AA)
 
-    ax, ay = result["aim"]
-    center = result.get("center")
-    if center is not None:
-        cx, cy = center
-        r = max(4, int(round(6 * s)))
-        cv2.drawMarker(out, (int(round(cx)), int(round(cy))), (255, 0, 0), cv2.MARKER_CROSS, 4 * r, thick)
-        cv2.circle(out, (int(round(cx)), int(round(cy))), r, (255, 0, 0), thick)
-        if result["verdict"] != VERDICT_MISS:
-            cv2.arrowedLine(
-                out, (int(round(ax)), int(round(ay))), (int(round(cx)), int(round(cy))),
-                (0, 140, 255), thick, tipLength=0.15,
-            )
+    # Chỉ đánh dấu tọa độ tâm ngắm tại thời điểm chụp (điểm phát giả lập).
+    aim = result.get("aim")
+    if aim is not None:
+        ax, ay = int(round(aim[0])), int(round(aim[1]))
+        radius = max(2, int(round(3.0 * scale)))
+        cv2.circle(out, (ax, ay), radius, (0, 255, 0), -1, cv2.LINE_AA)
 
-    if result["verdict"] == VERDICT_CENTER:
-        aim_color = (0, 200, 0)
-    elif result["verdict"] == VERDICT_OFF:
-        aim_color = (0, 165, 255)
-    else:
-        aim_color = (0, 0, 255)
-    cv2.circle(out, (int(round(ax)), int(round(ay))), max(3, int(round(4 * s))), aim_color, -1)
-    cv2.drawMarker(
-        out, (int(round(ax)), int(round(ay))), aim_color, cv2.MARKER_TILTED_CROSS,
-        max(12, int(round(18 * s))), thick + 1,
-    )
     return out
+

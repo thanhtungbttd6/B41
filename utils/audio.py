@@ -15,7 +15,7 @@ class AudioManager:
     Lớp quản lý âm thanh sử dụng pygame.mixer.
 
     Ngoài việc phát âm thanh rời, lớp này hỗ trợ phát NỐI TIẾP một chuỗi âm thanh
-    (ví dụ: tiếng bắn -> tiếng nổ -> thông báo kết quả) trên một kênh riêng,
+    (ví dụ: tiếng bắn -> thông báo kết quả) trên một kênh riêng,
     đảm bảo âm thanh sau chỉ phát khi âm thanh trước đã kết thúc.
     """
 
@@ -53,8 +53,8 @@ class AudioManager:
 
         sounds_dir = resource_path(os.path.join("assets", "sounds"))
 
-        # Load các file cứng: shot, explosion, miss, hit
-        sound_names = ["shot", "explosion", "miss", "hit"]
+        # Load các file âm thanh cơ bản: shot, miss, hit
+        sound_names = ["shot", "miss", "hit"]
 
         for name in sound_names:
             file_name = f"{name}.mp3"

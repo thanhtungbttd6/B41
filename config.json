@@ -3,7 +3,7 @@
     "save_debug_frames": false,
     "save_failed_frames": true,
     "red_target": {
-        "tolerance_ratio": 0.25,
+        "tolerance_ratio": 0.30,
         "min_tolerance_px": 1.5,
         "min_bar_thickness_px": 4,
         "bar_thickness_cm": 0,

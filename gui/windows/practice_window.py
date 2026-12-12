@@ -240,7 +240,7 @@ class PracticeWindow(QMainWindow):
             cv2.drawMarker(
                 frame_to_display,
                 self.shot_point_on_zoomed_frame,
-                (0, 0, 255),
+                (0, 255, 0),
                 cv2.MARKER_CROSS,
                 15,
                 1,
@@ -297,8 +297,9 @@ class PracticeWindow(QMainWindow):
         if self.is_session_active:
             self._pending_shots[timestamp] = self.active_session_id
 
-        # Trình tự âm thanh: tiếng bắn -> tiếng nổ -> (khi có kết quả) thông báo
-        self.audio_manager.start_sequence(["shot", "explosion"])
+        # Phát tiếng bắn; bắt đầu xử lý ảnh ngay sau đó.
+        # Âm thanh kết quả được xếp hàng khi worker hoàn tất và phát ngay sau tiếng bắn.
+        self.audio_manager.start_sequence(["shot"])
 
         self.request_processing.emit(
             frame_for_analysis.copy(), shot_center_for_analysis, timestamp
