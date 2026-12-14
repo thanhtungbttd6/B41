@@ -44,7 +44,7 @@ class TrungLienWindow(QMainWindow):
         self.db = db
         self.gui = TrungLienGui(self.config)
 
-        self.setWindowTitle("LUYỆN TẬP TRUNG LIÊN")
+        self.setWindowTitle("LUYỆN TẬP PHÒNG KHÔNG 12,7")
         self.setMinimumSize(1100, 720)
         self.setCentralWidget(self.gui)
 
@@ -702,7 +702,9 @@ class TrungLienWindow(QMainWindow):
         self._pending_shots.clear()
         self._pending_burst_no.clear()
         self.reset_ui_state()
-        logger.info(f"Trung liên: bắt đầu phiên ID {session_id} cho người bắn ID {soldier['id']}")
+        logger.info(
+            f"Trung liên: bắt đầu phiên ID {session_id} cho người bắn ID {soldier['id']}"
+        )
         self._update_session_ui()
 
     def _end_session(self):
@@ -722,7 +724,9 @@ class TrungLienWindow(QMainWindow):
             box.setText("Bạn chưa thực hiện phát bắn nào.")
             box.setInformativeText("Bạn có muốn kết thúc và xóa luôn phiên tập này?")
             box.setIcon(QMessageBox.Question)
-            delete_button = box.addButton("Kết thúc và Xóa", QMessageBox.DestructiveRole)
+            delete_button = box.addButton(
+                "Kết thúc và Xóa", QMessageBox.DestructiveRole
+            )
             box.addButton("Hủy", QMessageBox.RejectRole)
             box.exec()
             if box.clickedButton() != delete_button:

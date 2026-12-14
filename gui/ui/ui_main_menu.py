@@ -287,7 +287,7 @@ class Ui_MainMenuWindow(object):
 
         # TRUNG LIEN PRACTICE BUTTON
         self.trung_lien_button = QPushButton(
-            "LUYỆN TẬP TRUNG LIÊN",
+            "LUYỆN TẬP PHÒNG KHÔNG 12,7",
             button_container,
         )
         self.trung_lien_button.setObjectName("trungLienButton")

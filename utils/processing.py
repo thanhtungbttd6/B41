@@ -11,39 +11,111 @@ def friendly_object_name(filename: str) -> str:
     return name.replace("_", " ")
 
 
-def check_object_center(detections, image, calibrated_center):
+def check_object_center(detections, image, calibrated_center, hit_classes=None):
+    """
+    Xác định phát bắn có trúng vật thể không.
+
+    Mỗi phát hiện đã có sẵn kết luận "hit" do ObjectDetector tính:
+    trong mask (vật thể đủ to) hoặc trong hộp (vật thể quá nhỏ).
+    hit_classes: danh sách tên lớp được tính là trúng (None = mọi lớp).
+    """
     if calibrated_center:
         center_x, center_y = calibrated_center
     else:
-        h, w, _ = image.shape
+        h, w = image.shape[:2]
         center_x, center_y = w // 2, h // 2
 
-    highest_conf_hit = None
+    best = None
     for det in detections:
-        x1, y1, x2, y2 = det["box"]
-        if x1 <= center_x <= x2 and y1 <= center_y <= y2:
-            if highest_conf_hit is None or det["conf"] > highest_conf_hit["conf"]:
-                highest_conf_hit = det
+        if not det.get("hit"):
+            continue
+        if hit_classes is not None and det["class_name"] not in hit_classes:
+            continue
+        if best is None or det["conf"] > best["conf"]:
+            best = det
 
-    if highest_conf_hit:
-        x1, y1, x2, y2 = highest_conf_hit["box"]
-
+    if best:
+        x1, y1, x2, y2 = best["box"]
         hit_info = {
-            "name": highest_conf_hit["class_name"],
-            "crop": image[y1:y2, x1:x2].copy(),
-            "shot_point_relative": (center_x - x1, center_y - y1),
-            "shot_point_absolute": (
-                center_x,
-                center_y,
-            ),  # Đảm bảo trả về tọa độ tuyệt đối
-            "conf": highest_conf_hit["conf"],
-            "box": (x1, y1, x2, y2),  # Cần truyền box để tách màu
+            "name": best["class_name"],
+            "crop": image[y1 : y2 + 1, x1 : x2 + 1].copy(),
+            "shot_point_absolute": (center_x, center_y),
+            "conf": best["conf"],
+            "box": (x1, y1, x2, y2),
+            "mode": best.get("mode", "box"),
+            "contour": best.get("contour"),
+            "class_id": best.get("class_id", 0),
         }
-        print(f"✅ BIA NHẬN DIỆN: {hit_info['name']} (Conf: {hit_info['conf']:.2f})")
+        print(
+            f"✅ TRÚNG: {hit_info['name']} (Conf: {hit_info['conf']:.2f}, "
+            f"tính theo {'mask' if hit_info['mode'] == 'mask' else 'hộp'})"
+        )
         return "BIA_NHAN_DIEN", hit_info
 
-    print("❌ TRƯỢT | Tâm ngắm không nằm trong bất kỳ mục tiêu nào.")
+    print("❌ TRƯỢT | Điểm ngắm không nằm trong mục tiêu nào.")
     return "TRƯỢT", {"shot_point": (center_x, center_y)}
+
+
+_CLASS_COLORS = {  # BGR
+    "drone": (0, 165, 255),
+    "aircraft": (255, 140, 30),
+    "bird": (60, 200, 80),
+}
+_CLASS_LABELS = {"drone": "UAV", "aircraft": "MAY BAY", "bird": "CHIM"}
+
+
+def draw_detections(frame, detections, aim_point, hit_det=None):
+    """Vẽ viền mask / hộp của các vật thể và điểm ngắm lên frame (chỉ để hiển thị)."""
+    for det in detections:
+        color = _CLASS_COLORS.get(det["class_name"], (200, 200, 200))
+        is_hit = hit_det is not None and det is hit_det
+        thickness = 2 if is_hit else 1
+        x1, y1, x2, y2 = det["box"]
+        contour = det.get("contour")
+        if contour is not None and len(contour) >= 3:
+            cv2.polylines(
+                frame, [np.round(contour).astype(np.int32).reshape(-1, 1, 2)], True, color, thickness, cv2.LINE_AA
+            )
+            cv2.rectangle(frame, (x1, y1), (x2, y2), color, 1)
+        else:
+            cv2.rectangle(frame, (x1, y1), (x2, y2), color, thickness)
+        label = f"{_CLASS_LABELS.get(det['class_name'], det['class_name'])} {det['conf']:.2f}"
+        label += " [mask]" if det.get("mode") == "mask" else " [hop]"
+        cv2.putText(
+            frame, label, (x1, max(12, y1 - 5)), cv2.FONT_HERSHEY_SIMPLEX, 0.4, color, 1, cv2.LINE_AA
+        )
+
+    ax, ay = int(aim_point[0]), int(aim_point[1])
+    if hit_det is not None:
+        cv2.circle(frame, (ax, ay), 4, (0, 255, 0), -1)
+        cv2.circle(frame, (ax, ay), 7, (255, 255, 255), 1, cv2.LINE_AA)
+    else:
+        cv2.drawMarker(frame, (ax, ay), (0, 0, 255), markerType=cv2.MARKER_TILTED_CROSS, markerSize=20, thickness=3)
+    return frame
+
+
+def contour_to_yolo_polygon(contour, box, img_w, img_h, max_points=60):
+    """Đổi viền mask (hoặc hộp nếu không có mask) thành dãy tọa độ chuẩn hóa của nhãn YOLO-seg."""
+    if contour is not None and len(contour) >= 3:
+        pts = np.asarray(contour, dtype=np.float32).reshape(-1, 1, 2)
+        peri = cv2.arcLength(pts, True)
+        approx = cv2.approxPolyDP(pts, max(0.5, 0.005 * peri), True).reshape(-1, 2)
+        if len(approx) > max_points:
+            approx = approx[np.linspace(0, len(approx) - 1, max_points).astype(int)]
+        if len(approx) >= 3:
+            poly = approx
+        else:
+            poly = None
+    else:
+        poly = None
+    if poly is None:
+        x1, y1, x2, y2 = box
+        poly = np.array([[x1, y1], [x2, y1], [x2, y2], [x1, y2]], dtype=np.float32)
+    out = []
+    for x, y in poly:
+        out.append(f"{min(max(x / img_w, 0.0), 1.0):.6f}")
+        out.append(f"{min(max(y / img_h, 0.0), 1.0):.6f}")
+    return " ".join(out)
 
 
 def warp_crop_to_original(

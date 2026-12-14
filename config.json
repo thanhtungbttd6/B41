@@ -1,14 +1,29 @@
 {
     "camera_index": 0,
-    "yolo_model_name": "bia_so_16.pt",
-    "yolo_confidence_threshold": 0.45,
-    "yolo_imgsz": 320,
+    "yolo_model_name": "weights.onnx",
+    "yolo_confidence_threshold": 0.3,
+    "uav": {
+        "hit_classes": [
+            "drone",
+            "aircraft",
+            "bird"
+        ],
+        "mask_min_cells": 48,
+        "mask_min_fill": 0.2,
+        "mask_tolerance_px": 2.0,
+        "box_margin_px": 3.0,
+        "retry_zoom": 2.0,
+        "retry_near_px": 120.0,
+        "nms_iou": 0.45,
+        "mask_threshold": 0.5,
+        "threads": 0
+    },
     "save_training_images": true,
     "save_debug_frames": false,
     "labels": {
         "customer_unit_name": "TÊN ĐƠN VỊ KHÁCH HÀNG",
-        "app_title": "PHẦN MỀM KIỂM TRA ĐƯỜNG NGẮM SÚNG TRUNG LIÊN",
-        "app_subtitle": "SÚNG TRUNG LIÊN RPD/RPK",
+        "app_title": "PHẦN MỀM KIỂM TRA ĐƯỜNG NGẮM SÚNG MÁY PHÒNG KHÔNG 12,7 LY",
+        "app_subtitle": "SÚNG MÁY PHÒNG KHÔNG 12,7 MM - BẮN UAV / MÁY BAY",
         "app_footer": "Phiên bản 1.0",
         "logo_left": "logo_left.png",
         "logo_right": "logo_right.png",

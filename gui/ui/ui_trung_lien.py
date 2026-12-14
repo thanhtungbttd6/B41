@@ -321,7 +321,7 @@ class TrungLienGui(QWidget):
         root_layout.setSpacing(s(8))
 
         # SCREEN TITLE
-        title = QLabel("MÀN HÌNH LUYỆN TẬP TRUNG LIÊN")
+        title = QLabel("MÀN HÌNH LUYỆN TẬP SÚNG MÁY PHÒNG KHÔNG 12,7")
         title.setObjectName("screenTitle")
         title.setAlignment(Qt.AlignCenter)
         root_layout.addWidget(title)

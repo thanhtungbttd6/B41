@@ -1,0 +1,3 @@
+Chep de len du an Trung lien (giu nguyen duong dan thu muc).
+Khong co file can xoa.
+Dat weights.onnx vao assets/models/.

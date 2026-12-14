@@ -2,6 +2,7 @@
 import logging
 import os
 import shutil
+import time
 from datetime import datetime
 
 import cv2
@@ -11,16 +12,20 @@ from PySide6.QtCore import QObject, Signal, Slot
 from config import APP_DATA_DIR
 from module.detection_module import ObjectDetector
 from utils.branding import save_config
-from utils.processing import check_object_center
+from utils.processing import (
+    check_object_center,
+    contour_to_yolo_polygon,
+    draw_detections,
+)
 
 logger = logging.getLogger(__name__)
 
 # Số bản model cũ được giữ lại để có thể quay về khi model mới chạy không tốt
 MAX_MODEL_BACKUPS = 3
 
-# Kích thước ảnh nhận diện mặc định và giới hạn cho phép của khóa "yolo_imgsz"
-DEFAULT_IMGSZ = 320
-MIN_IMGSZ, MAX_IMGSZ = 160, 1280
+# Các lớp mà model nhận diện (tên theo file ONNX) và lớp nào được tính là trúng.
+# Có thể đổi bằng config.json -> "uav" -> "hit_classes".
+DEFAULT_HIT_CLASSES = ["drone", "aircraft", "bird"]
 
 
 def model_filename_for_log(path: str) -> str:
@@ -36,11 +41,17 @@ class ProcessingWorker(QObject):
         super().__init__()
         self.config = config
         self.detector = None
-        self.imgsz = self._read_imgsz()
+        self.uav_params = dict(self.config.get("uav") or {})
+        hit_classes = self.uav_params.get("hit_classes", DEFAULT_HIT_CLASSES)
+        self.hit_classes = (
+            [str(c) for c in hit_classes]
+            if isinstance(hit_classes, (list, tuple)) and hit_classes
+            else list(DEFAULT_HIT_CLASSES)
+        )
 
         self._initialize_detector()
 
-        self.confidence_threshold = self.config.get("yolo_confidence_threshold", 0.40)
+        self.confidence_threshold = self.config.get("yolo_confidence_threshold", 0.30)
         logger.info(
             f"Worker initialized with confidence threshold: {self.confidence_threshold}"
         )
@@ -49,7 +60,7 @@ class ProcessingWorker(QObject):
         self.save_training_images = bool(self.config.get("save_training_images", True))
         self.save_debug_frames = bool(self.config.get("save_debug_frames", False))
         logger.info(
-            f"Kích thước nhận diện (imgsz): {self.imgsz} | "
+            f"Lớp tính là trúng: {self.hit_classes} | "
             f"Lưu ảnh training: {'BẬT' if self.save_training_images else 'TẮT'} | "
             f"Lưu ảnh debug: {'BẬT' if self.save_debug_frames else 'TẮT'}"
         )
@@ -58,7 +69,7 @@ class ProcessingWorker(QObject):
             logger.info("Worker: Thực hiện warm-up cho mô hình YOLO...")
             try:
                 dummy_image = np.zeros((480, 640, 3), dtype=np.uint8)
-                self.detector.detect(dummy_image)
+                self.detector.detect(dummy_image, conf=self.confidence_threshold)
                 logger.info("Worker: Warm-up hoàn tất.")
             except Exception as e:
                 logger.error(f"Worker: Lỗi trong quá trình warm-up: {e}")
@@ -71,20 +82,6 @@ class ProcessingWorker(QObject):
         if not model_filename:
             return None
         return os.path.join(APP_DATA_DIR, model_filename)
-
-    def _read_imgsz(self) -> int:
-        """Đọc "yolo_imgsz" từ config; giá trị sai thì dùng mặc định, lệch thì làm tròn về bội số của 32."""
-        raw = self.config.get("yolo_imgsz", DEFAULT_IMGSZ)
-        try:
-            value = int(raw)
-        except (TypeError, ValueError):
-            logger.warning(f"yolo_imgsz '{raw}' không hợp lệ, dùng mặc định {DEFAULT_IMGSZ}.")
-            return DEFAULT_IMGSZ
-        value = max(MIN_IMGSZ, min(MAX_IMGSZ, value))
-        rounded = max(MIN_IMGSZ, round(value / 32) * 32)
-        if rounded != int(raw):
-            logger.warning(f"yolo_imgsz {raw} được điều chỉnh thành {rounded} (bội số của 32).")
-        return rounded
 
     def _initialize_detector(self):
         model_path = self._model_dest_path()
@@ -108,12 +105,14 @@ class ProcessingWorker(QObject):
             )
         except OSError:
             logger.info(f"Đang khởi tạo detector với model tại: {model_path}")
-        self.detector = ObjectDetector(model_path=model_path, imgsz=self.imgsz)
+        self.detector = ObjectDetector(model_path=model_path, params=self.uav_params)
+        if self.detector.model is None:
+            logger.critical(f"Không nạp được model ONNX '{model_path}'. Worker không thể nhận diện.")
 
     @Slot(str)
     def reload_model(self, new_model_path: str):
         """
-        Cập nhật model AI từ một file .pt do người dùng chọn.
+        Cập nhật model AI từ một file .onnx (YOLO segmentation) do người dùng chọn.
         Chạy trên luồng của worker nên không xung đột với việc đang nhận diện ảnh.
 
         Chỉ thay model khi file mới nạp và chạy thử thành công; nếu lỗi thì giữ
@@ -127,9 +126,9 @@ class ProcessingWorker(QObject):
                 return
 
             new_name = os.path.basename(new_model_path)
-            if not new_name.lower().endswith(".pt"):
+            if not new_name.lower().endswith(".onnx"):
                 self.model_update_finished.emit(
-                    False, "Chỉ chấp nhận file model có đuôi .pt."
+                    False, "Chỉ chấp nhận file model có đuôi .onnx."
                 )
                 return
 
@@ -138,16 +137,16 @@ class ProcessingWorker(QObject):
             dest_path = os.path.join(APP_DATA_DIR, new_name)
 
             # 1. Nạp và chạy thử model mới TRƯỚC khi đụng vào model đang dùng
-            candidate = ObjectDetector(model_path=new_model_path, imgsz=self.imgsz)
+            candidate = ObjectDetector(model_path=new_model_path, params=self.uav_params)
             if candidate.model is None:
                 self.model_update_finished.emit(
                     False,
-                    "File không phải model YOLO hợp lệ hoặc bị hỏng.\n"
+                    "File không phải model YOLO segmentation (ONNX) hợp lệ hoặc bị hỏng.\n"
                     "Model hiện tại vẫn được giữ nguyên.",
                 )
                 return
 
-            names = getattr(candidate.model, "names", None) or {}
+            names = getattr(candidate, "names", None) or {}
             if not names:
                 self.model_update_finished.emit(
                     False,
@@ -156,7 +155,9 @@ class ProcessingWorker(QObject):
                 )
                 return
 
-            candidate.detect(np.zeros((480, 640, 3), dtype=np.uint8))
+            candidate.detect(
+                np.zeros((480, 640, 3), dtype=np.uint8), conf=self.confidence_threshold
+            )
 
             # 2. Đưa file vào thư mục dữ liệu (ghi file tạm rồi đổi tên)
             same_file = os.path.exists(dest_path) and os.path.samefile(
@@ -242,8 +243,11 @@ class ProcessingWorker(QObject):
         except Exception as e:
             logger.warning(f"Không lưu được ảnh debug: {e}")
 
-    def _save_training_hit(self, clean_frame, timestamp, target_box, detected_name):
-        """Lưu ảnh sạch + nhãn YOLO của phát TRÚNG."""
+    def _save_training_hit(self, clean_frame, timestamp, hit_info):
+        """Lưu ảnh sạch + nhãn YOLO-seg (đa giác) của phát TRÚNG.
+
+        Dùng viền mask nếu có, vật thể nhỏ (tính theo hộp) thì lưu hộp dạng đa giác 4 điểm.
+        """
         if not self.save_training_images:
             return
         try:
@@ -255,24 +259,13 @@ class ProcessingWorker(QObject):
 
             cv2.imwrite(os.path.join(hits_img_dir, f"{timestamp}.jpg"), clean_frame)
 
-            # Tọa độ box theo tỷ lệ chuẩn YOLO (x_center, y_center, width, height)
-            x1, y1, x2, y2 = target_box
-            x_center = ((x1 + x2) / 2.0) / img_w
-            y_center = ((y1 + y2) / 2.0) / img_h
-            w = (x2 - x1) / img_w
-            h = (y2 - y1) / img_h
-
-            class_id = 0
-            if self.detector and hasattr(self.detector.model, "names"):
-                for k, v in self.detector.model.names.items():
-                    if v == detected_name:
-                        class_id = k
-                        break
-
+            polygon = contour_to_yolo_polygon(
+                hit_info.get("contour"), hit_info["box"], img_w, img_h
+            )
             with open(
                 os.path.join(hits_lbl_dir, f"{timestamp}.txt"), "w", encoding="utf-8"
             ) as f:
-                f.write(f"{class_id} {x_center:.6f} {y_center:.6f} {w:.6f} {h:.6f}\n")
+                f.write(f"{int(hit_info.get('class_id', 0))} {polygon}\n")
 
             logger.info("✅ Đã trích xuất Dataset TRÚNG (Ảnh + Label) tại: auto_dataset/hits")
         except Exception as e:
@@ -314,91 +307,71 @@ class ProcessingWorker(QObject):
 
         self._save_debug_input(clean_frame, timestamp)
 
-        # AI nhận diện
+        h, w = photo_frame.shape[:2]
+        if calibrated_center:
+            aim = (float(calibrated_center[0]), float(calibrated_center[1]))
+        else:
+            aim = (w // 2, h // 2)
+
+        # AI nhận diện quanh điểm ngắm (mỗi phát hiện đã kèm kết luận trúng/không)
+        started = time.perf_counter()
         detections = self.detector.detect(
-            image=photo_frame, conf=self.confidence_threshold
+            image=photo_frame, conf=self.confidence_threshold, aim_point=aim
         )
+        elapsed_ms = (time.perf_counter() - started) * 1000.0
 
         logger.info("\n" + "=" * 50)
-        logger.info("📸 BẮT ĐẦU PHÂN TÍCH ẢNH BẮN")
-
-        if len(detections) == 0:
-            logger.warning(
-                "❌ [YOLO] KHÔNG nhận diện được bia nào (Do mờ, hoặc chưa đạt ngưỡng tin cậy)."
+        logger.info(
+            f"📸 PHÂN TÍCH PHÁT BẮN | {len(detections)} vật thể | {elapsed_ms:.0f} ms | "
+            f"số lượt: {self.detector.last_info.get('passes', 1)}"
+        )
+        for i, det in enumerate(detections):
+            logger.info(
+                f"🎯 [{i+1}] {det['class_name']} {det['conf']*100:.1f}% | "
+                f"tính theo {'mask' if det['mode'] == 'mask' else 'hộp'} "
+                f"(mask {det['cells']:.0f} ô) | "
+                f"{'ĐIỂM NGẮM TRONG' if det['hit'] else 'điểm ngắm ngoài'}"
             )
-        else:
-            for i, det in enumerate(detections):
-                class_name = det.get("class_name", "Unknown")
-                conf = det.get("conf", 0) * 100
-                box = det.get("box", [0, 0, 0, 0])
-
-                logger.info(
-                    f"🎯 [YOLO] Phát hiện mục tiêu {i+1}: '{class_name}' | Độ tin cậy: {conf:.2f}%"
-                )
-
-                if calibrated_center:
-                    cx, cy = calibrated_center
-                    if int(box[0]) <= cx <= int(box[2]) and int(box[1]) <= cy <= int(
-                        box[3]
-                    ):
-                        logger.info("✅ Điểm ngắm NẰM TRONG khung nhận diện của bia.")
-                    else:
-                        logger.warning(
-                            "⚠️ Điểm ngắm NẰM NGOÀI khung nhận diện của bia này."
-                        )
         logger.info("=" * 50 + "\n")
 
         status, hit_info = check_object_center(
-            detections, photo_frame, calibrated_center
+            detections, photo_frame, aim, hit_classes=self.hit_classes
         )
 
-        result_data = {}
-        target_detected_raw = None
-
         if status == "BIA_NHAN_DIEN":
-            # Điểm ngắm nằm trong khung của bia được nhận diện => TRÚNG
+            # Điểm ngắm nằm trong mask (hoặc hộp, nếu vật thể quá nhỏ) => TRÚNG
             detected_name = hit_info.get("name")
             target_detected_raw = detected_name
-
-            aim_point = hit_info["shot_point_absolute"]
-            target_box = hit_info["box"]
+            hit_det = next(
+                (
+                    d
+                    for d in detections
+                    if d["hit"] and d["class_name"] == detected_name and tuple(d["box"]) == tuple(hit_info["box"])
+                ),
+                None,
+            )
 
             # Chỉ vẽ lên photo_frame để hiển thị; ảnh dataset dùng clean_frame
-            cv2.circle(
-                photo_frame,
-                (int(aim_point[0]), int(aim_point[1])),
-                5,
-                (0, 255, 0),
-                -1,
-            )
+            draw_detections(photo_frame, detections, aim, hit_det)
             result_data = {
                 "target": detected_name,
                 "score": 1,
                 "image": photo_frame,
-                "coords": aim_point,
+                "coords": hit_info["shot_point_absolute"],
             }
-
-            self._save_training_hit(clean_frame, timestamp, target_box, detected_name)
+            self._save_training_hit(clean_frame, timestamp, hit_info)
+            hit_mode = hit_info.get("mode")
         else:
-            aim_point = hit_info.get(
-                "shot_point", (photo_frame.shape[1] // 2, photo_frame.shape[0] // 2)
-            )
-            cv2.drawMarker(
-                photo_frame,
-                (int(aim_point[0]), int(aim_point[1])),
-                (0, 0, 255),
-                markerType=cv2.MARKER_TILTED_CROSS,
-                markerSize=20,
-                thickness=3,
-            )
-
+            aim_point = hit_info.get("shot_point", aim)
+            draw_detections(photo_frame, detections, aim_point, None)
             result_data = {
-                "target": "Ngoài bia",
+                "target": "Ngoài mục tiêu",
                 "score": 0,
                 "image": photo_frame,
                 "coords": aim_point,
             }
             target_detected_raw = "Trượt"
+            hit_mode = None
 
             self._save_training_miss(clean_frame, timestamp)
 
@@ -410,6 +383,7 @@ class ProcessingWorker(QObject):
             "coords": result_data.get("coords"),
             "image_path": timestamp,
             "target_detected_raw": target_detected_raw,
+            "hit_mode": hit_mode,
         }
 
         self.finished.emit(final_package)
