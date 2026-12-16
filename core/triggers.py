@@ -12,9 +12,11 @@ logger = logging.getLogger(__name__)
 class BluetoothTrigger(QObject):
     # Tín hiệu cũ (B41 + Trung liên bắn đơn): có cooldown chống đúp cò
     triggered = Signal()
-    # Tín hiệu mới (Trung liên liên thanh): bắt đầu đè cò / nhả cò
-    pressed = Signal()
-    released = Signal()
+    # Tín hiệu mới (Trung liên liên thanh): bắt đầu đè cò / nhả cò.
+    # Kèm mốc thời gian (time.perf_counter) ghi ngay tại luồng nghe phím, để thời gian
+    # giữ cò không bị sai lệch bởi độ trễ xếp hàng của luồng giao diện.
+    pressed = Signal(float)
+    released = Signal(float)
 
     # Nếu quá thời gian này không có sự kiện phím nào mà vẫn chưa thấy nhả,
     # coi như remote bị kẹt tín hiệu nhả và cho phép nhận lần bóp cò mới.
@@ -51,6 +53,7 @@ class BluetoothTrigger(QObject):
             return
 
         current_time = time.time()
+        event_ts = time.perf_counter()
 
         # --- Theo dõi đè cò: chỉ xử lý ở lần nhấn đầu tiên ---
         # (Windows tự lặp sự kiện on_press khi giữ phím, nên cần lọc)
@@ -66,7 +69,7 @@ class BluetoothTrigger(QObject):
             return
 
         self._key_down = True
-        self.pressed.emit()
+        self.pressed.emit(event_ts)
 
         # --- Tín hiệu bắn đơn: chỉ phát ở lần nhấn đầu tiên, vẫn có cooldown chống đúp cò ---
         if current_time - self.last_shot_time > self.cooldown:
@@ -81,7 +84,7 @@ class BluetoothTrigger(QObject):
         # Chỉ dùng sự kiện nhả để báo kết thúc đè cò cho chế độ liên thanh.
         if self._is_trigger_key(key) and self._key_down:
             self._key_down = False
-            self.released.emit()
+            self.released.emit(time.perf_counter())
 
     def activate(self):
         """Bật chức năng lắng nghe."""

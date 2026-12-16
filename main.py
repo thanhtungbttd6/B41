@@ -310,6 +310,9 @@ class ApplicationController(QMainWindow):
         finally:
             self._settings_dialog = None
         if accepted:
+            # Số viên tối đa mỗi loạt liên thanh: cửa sổ Trung liên dùng chung dict config
+            # này nên áp dụng ngay từ loạt bắn kế tiếp; _save_branding ghi cả khóa này ra file.
+            self.config["burst_max_shots"] = dialog.get_burst_max()
             self._save_branding(dialog.get_branding())
 
     def _save_branding(self, branding: dict):

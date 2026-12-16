@@ -31,8 +31,10 @@ class TrungLienWindow(QMainWindow):
     # Gửi ảnh đến worker nhận diện (phát một và từng viên của loạt liên thanh)
     request_processing = Signal(np.ndarray, object, str)
 
-    # Giới hạn số viên tối đa trong một loạt bắn (chống đè cò)
+    # Khoảng cho phép của số viên TỐI ĐA mỗi loạt (chống đè cò). Giá trị thực tế do người dùng
+    # chọn trong Cài đặt (khóa "burst_max_shots"). Bóp nhanh vẫn có thể chỉ ra 1 viên.
     MAX_BURST_SHOTS = 7
+    MIN_BURST_SHOTS = 2
     # Chu kỳ kiểm tra thời điểm bắn của liên thanh (ms)
     BURST_TICK_MS = 5
 
@@ -96,6 +98,9 @@ class TrungLienWindow(QMainWindow):
         self._burst_active = False
         self._burst_interval = 0.0
         self._burst_start_time = 0.0
+        self._burst_press_ts = None  # mốc nhấn cò đo tại luồng nghe phím
+        self._burst_limit = self.MAX_BURST_SHOTS  # số viên tối đa của loạt đang bắn
+        self._burst_target = None  # đã nhả cò nhưng còn phải bắn nốt đến số viên này
         self._burst_shots_fired = 0
         self.burst_timer = QTimer(self)
         self.burst_timer.setTimerType(Qt.PreciseTimer)
@@ -423,8 +428,16 @@ class TrungLienWindow(QMainWindow):
         if result_frame is not None:
             self.gui.show_result_image(result_frame)
 
-    @Slot()
-    def on_trigger_pressed(self):
+    def burst_max_shots(self) -> int:
+        """Số viên tối đa mỗi loạt theo Cài đặt (2-7)."""
+        try:
+            value = int(self.config.get("burst_max_shots", self.MAX_BURST_SHOTS))
+        except (TypeError, ValueError):
+            value = self.MAX_BURST_SHOTS
+        return max(self.MIN_BURST_SHOTS, min(self.MAX_BURST_SHOTS, value))
+
+    @Slot(float)
+    def on_trigger_pressed(self, press_ts: float = 0.0):
         """Bắt đầu đè cò: nếu Liên thanh BẬT thì khởi động loạt bắn."""
         if not self._screen_active:
             return
@@ -432,26 +445,73 @@ class TrungLienWindow(QMainWindow):
             return
         if not self._can_shoot():
             return
-        self._start_burst()
+        self._start_burst(press_ts)
 
-    @Slot()
-    def on_trigger_released(self):
-        """Nhả cò: kết thúc loạt bắn đang chạy (nếu có)."""
-        if self._burst_active:
-            logger.info(
-                f"Trung liên: nhả cò, kết thúc loạt bắn ({self._burst_shots_fired} viên)."
-            )
+    @Slot(float)
+    def on_trigger_released(self, release_ts: float = 0.0):
+        """Nhả cò: chốt số viên theo thời gian giữ cò thật rồi kết thúc loạt bắn."""
+        if not self._burst_active:
+            return
+        self._settle_burst_on_release(release_ts)
+
+    def _expected_shots_for_hold(self, hold_seconds: float) -> int:
+        """Số viên ứng với thời gian giữ cò: viên đầu ngay khi bóp, các viên sau theo nhịp bắn,
+        tối đa _burst_limit. Bóp nhanh hơn một nhịp thì chỉ ra 1 viên."""
+        by_hold = int(max(0.0, hold_seconds) / self._burst_interval) + 1
+        return max(1, min(self._burst_limit, by_hold))
+
+    def _settle_burst_on_release(self, release_ts: float):
+        """Chốt số viên của loạt khi nhả cò, dựa trên thời gian giữ cò đo tại luồng nghe phím.
+
+        - Bắn thừa (tín hiệu nhả xếp hàng chậm ở luồng giao diện): bỏ bớt viên thừa.
+        - Bắn thiếu (giao diện bận chưa kịp tick): để loạt chạy tiếp theo đúng nhịp cho đến
+          khi đủ số viên rồi mới dừng, không bắn dồn các viên cùng lúc.
+        """
+        if self._burst_press_ts is not None and release_ts > 0.0:
+            hold = release_ts - self._burst_press_ts
+        else:
+            hold = time.perf_counter() - self._burst_start_time
+        expected = self._expected_shots_for_hold(hold)
+        fired = self._burst_shots_fired
+        logger.info(
+            f"Trung liên: giữ cò {hold * 1000:.0f} ms -> {expected} viên "
+            f"(đã bắn {fired}, tối đa {self._burst_limit})."
+        )
+
+        if fired > expected:
+            del self.shot_results[expected:]
+            self._burst_shots_fired = expected
+            self.current_shot_index = len(self.shot_results) - 1
+            self._refresh_result_view()
+            fired = expected
+
+        if fired >= expected:
+            logger.info(f"Trung liên: kết thúc loạt bắn ({fired} viên).")
             self._finish_burst()
+        else:
+            # Chưa đủ số viên: để timer bắn nốt, _on_burst_tick sẽ tự kết thúc
+            self._burst_target = expected
 
     # ==============================================
     # SHOOTING: BURST MECHANISM
     # ==============================================
 
-    def _start_burst(self):
+    def _start_burst(self, press_ts: float = 0.0):
         rate = max(1, self.gui.rate_slider.value())  # viên/phút
         self._burst_interval = 60.0 / rate  # giây giữa hai viên
         self._burst_shots_fired = 0
+        self._burst_limit = self.burst_max_shots()
+        self._burst_target = None
         self._burst_active = True
+
+        # Mốc nhấn cò thật (đo tại luồng nghe phím). Nếu giao diện xử lý trễ thì tính nhịp bắn
+        # từ mốc này; mốc không hợp lệ (quá cũ / chưa có) thì dùng thời điểm hiện tại.
+        now = time.perf_counter()
+        if press_ts > 0.0 and 0.0 <= now - press_ts <= 0.5:
+            self._burst_press_ts = press_ts
+        else:
+            self._burst_press_ts = None
+            press_ts = now
 
         self.shot_results = []
         self.current_shot_index = -1
@@ -468,10 +528,10 @@ class TrungLienWindow(QMainWindow):
 
         logger.info(
             f"Trung liên: bắt đầu loạt bắn {rate} viên/phút "
-            f"(tối đa {self.MAX_BURST_SHOTS} viên)."
+            f"(tối đa {self._burst_limit} viên)."
         )
 
-        self._burst_start_time = time.perf_counter()
+        self._burst_start_time = press_ts
         self.burst_timer.start()
         # Viên đầu tiên bắn ngay khi bóp cò
         self._on_burst_tick()
@@ -490,7 +550,7 @@ class TrungLienWindow(QMainWindow):
 
         if (
             shots_due > self._burst_shots_fired
-            and self._burst_shots_fired < self.MAX_BURST_SHOTS
+            and self._burst_shots_fired < self._burst_limit
         ):
             if self._capture_shot():
                 self._burst_shots_fired += 1
@@ -499,9 +559,19 @@ class TrungLienWindow(QMainWindow):
                 self._finish_burst()
                 return
 
-        if self._burst_shots_fired >= self.MAX_BURST_SHOTS:
+        if (
+            self._burst_target is not None
+            and self._burst_shots_fired >= self._burst_target
+        ):
             logger.info(
-                f"Trung liên: đạt giới hạn {self.MAX_BURST_SHOTS} viên/loạt, "
+                f"Trung liên: kết thúc loạt bắn ({self._burst_shots_fired} viên)."
+            )
+            self._finish_burst()
+            return
+
+        if self._burst_shots_fired >= self._burst_limit:
+            logger.info(
+                f"Trung liên: đạt giới hạn {self._burst_limit} viên/loạt, "
                 "bỏ qua phần đè cò còn lại."
             )
             self._finish_burst()
@@ -511,6 +581,8 @@ class TrungLienWindow(QMainWindow):
         was_active = self._burst_active
         self.burst_timer.stop()
         self._burst_active = False
+        self._burst_press_ts = None
+        self._burst_target = None
         if was_active:
             self._dispatch_burst_for_recognition()
 

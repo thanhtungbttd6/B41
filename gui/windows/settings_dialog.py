@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QSlider,
+    QSpinBox,
     QVBoxLayout,
 )
 
@@ -42,6 +43,9 @@ CUSTOM_PREFIX = "custom_"
 
 PREVIEW_W, PREVIEW_H = 150, 96
 
+# Số viên tối đa mỗi loạt liên thanh (khóa "burst_max_shots" trong config.json)
+BURST_MIN, BURST_MAX = 2, 7
+
 
 class SettingsDialog(QDialog):
     # Đường dẫn file model .pt mới người dùng vừa chọn
@@ -55,6 +59,7 @@ class SettingsDialog(QDialog):
         self._pending = {}  # khóa ảnh -> đường dẫn ảnh mới chọn ("" = xóa ảnh)
         self._result = None
         self._model_busy = False
+        self._burst_max = self._clamp_burst(config.get("burst_max_shots", BURST_MAX))
 
         self.setWindowTitle("Cài đặt")
         self.setModal(True)
@@ -91,6 +96,12 @@ class SettingsDialog(QDialog):
                 padding: 7px; font-size: 13px;
             }}
             QLineEdit:focus {{ border: 1px solid {c['primary']}; }}
+            QSpinBox {{
+                color: {c['text']}; background-color: {c['surface']};
+                border: 1px solid {c['border_strong']}; border-radius: 8px;
+                padding: 6px 8px; font-size: 13px; min-width: 64px;
+            }}
+            QSpinBox:focus {{ border: 1px solid {c['primary']}; }}
             QPushButton {{
                 color: #FFFFFF; background-color: {c['primary']};
                 border: 0; border-radius: 8px; padding: 7px 16px;
@@ -169,6 +180,27 @@ class SettingsDialog(QDialog):
         hint.setWordWrap(True)
         model_layout.addWidget(hint)
         left.addWidget(model_box)
+
+        burst_box = QGroupBox("LIÊN THANH")
+        burst_layout = QVBoxLayout(burst_box)
+        burst_row = QHBoxLayout()
+        burst_row.setSpacing(10)
+        burst_row.addWidget(QLabel("Số viên tối đa mỗi loạt"))
+        self.burst_spin = QSpinBox()
+        self.burst_spin.setRange(BURST_MIN, BURST_MAX)
+        self.burst_spin.setSuffix(" viên")
+        burst_row.addWidget(self.burst_spin)
+        burst_row.addStretch(1)
+        burst_layout.addLayout(burst_row)
+        burst_hint = QLabel(
+            f"Từ {BURST_MIN} đến {BURST_MAX} viên. Giữ cò càng lâu càng nhiều viên, "
+            "đến khi chạm số viên tối đa này; bóp nhanh vẫn có thể chỉ ra 1 viên. "
+            "Áp dụng từ loạt bắn kế tiếp."
+        )
+        burst_hint.setObjectName("hint")
+        burst_hint.setWordWrap(True)
+        burst_layout.addWidget(burst_hint)
+        left.addWidget(burst_box)
         left.addStretch(1)
 
         # ----- Cột phải: hình ảnh -----
@@ -262,6 +294,7 @@ class SettingsDialog(QDialog):
             edit.setText(self._branding.get(key, ""))
         self.opacity_slider.setValue(self._branding["watermark_opacity"])
         self._on_opacity_changed(self.opacity_slider.value())
+        self.burst_spin.setValue(self._burst_max)
         self._refresh_model_info()
         for key, _caption, _max_side in IMAGE_SLOTS:
             self._refresh_preview(key)
@@ -355,6 +388,19 @@ class SettingsDialog(QDialog):
             self._pending.pop(key, None)
             self._refresh_preview(key)
         self.opacity_slider.setValue(DEFAULT_BRANDING["watermark_opacity"])
+        self.burst_spin.setValue(BURST_MAX)
+
+    @staticmethod
+    def _clamp_burst(value) -> int:
+        try:
+            value = int(value)
+        except (TypeError, ValueError):
+            value = BURST_MAX
+        return max(BURST_MIN, min(BURST_MAX, value))
+
+    def get_burst_max(self) -> int:
+        """Số viên tối đa mỗi loạt đã chọn (chỉ hợp lệ sau khi hộp thoại được chấp nhận)."""
+        return self._burst_max
 
     def _on_save(self):
         result = dict(self._branding)
@@ -382,6 +428,7 @@ class SettingsDialog(QDialog):
             QMessageBox.warning(self, "Cài đặt", f"Không thể lưu hình ảnh: {e}")
             return
 
+        self._burst_max = self._clamp_burst(self.burst_spin.value())
         self._result = result
         self.accept()
 
