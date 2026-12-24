@@ -342,13 +342,15 @@ class ApplicationController(QMainWindow):
         elif screen is self.trung_lien_screen:
             self.trung_lien_screen.on_trigger_single()
 
-    def on_trigger_pressed(self):
+    # Mốc thời gian (perf_counter) đo tại luồng nghe phím phải được chuyển nguyên vẹn
+    # sang màn hình Trung liên để tính đúng thời gian giữ cò.
+    def on_trigger_pressed(self, press_ts: float = 0.0):
         if self.stacked_widget.currentWidget() is self.trung_lien_screen:
-            self.trung_lien_screen.on_trigger_pressed()
+            self.trung_lien_screen.on_trigger_pressed(press_ts)
 
-    def on_trigger_released(self):
+    def on_trigger_released(self, release_ts: float = 0.0):
         if self.stacked_widget.currentWidget() is self.trung_lien_screen:
-            self.trung_lien_screen.on_trigger_released()
+            self.trung_lien_screen.on_trigger_released(release_ts)
 
     def _request_model_update(self, weapon: str, path: str):
         if weapon == WEAPON_B41:
@@ -366,6 +368,9 @@ class ApplicationController(QMainWindow):
         finally:
             self._settings_dialog = None
         if accepted:
+            # Số viên tối đa mỗi loạt liên thanh: cửa sổ Trung liên dùng chung dict config
+            # này nên áp dụng ngay từ loạt bắn kế tiếp; _save_branding ghi cả khóa này ra file.
+            self.config["burst_max_shots"] = dialog.get_burst_max()
             self._save_branding(dialog.get_branding())
 
     def _save_branding(self, branding: dict):
@@ -430,8 +435,22 @@ class ApplicationController(QMainWindow):
         self.stacked_widget.setCurrentWidget(self.main_menu)
 
 
+def request_high_resolution_timer():
+    """Windows: yêu cầu độ phân giải đồng hồ 1 ms (mặc định ~15,6 ms) để nhịp bắn liên thanh
+    của timer 5 ms không bị trễ/nhảy theo bước 15 ms. Tự trả lại khi thoát tiến trình."""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+
+        ctypes.windll.winmm.timeBeginPeriod(1)
+    except Exception as e:
+        logging.getLogger(__name__).warning(f"Không đặt được độ phân giải timer 1 ms: {e}")
+
+
 if __name__ == "__main__":
     multiprocessing.freeze_support()
+    request_high_resolution_timer()
     app = QApplication(sys.argv)
 
     app.setStyle("Fusion")
