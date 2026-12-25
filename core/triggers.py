@@ -27,7 +27,7 @@ class BluetoothTrigger(QObject):
         self.trigger_key = keyboard.Key.media_volume_up
         self.listener = None
         self.is_active = False
-        self.last_shot_time = 0
+        self.last_shot_time = float("-inf")  # mốc đơn điệu (perf_counter)
         self.cooldown = 0.5  # Nghỉ 0.5 giây giữa mỗi phát bắn để chống đúp cò
 
         # Theo dõi trạng thái đè cò (chỉ dùng cho tín hiệu pressed/released)
@@ -43,6 +43,10 @@ class BluetoothTrigger(QObject):
         return False
 
     def on_press(self, key):
+        # Mốc thời gian lấy NGAY ĐẦU hàm (trước mọi kiểm tra/ghi log) để sát lúc bóp cò nhất.
+        # Dùng đồng hồ đơn điệu perf_counter cho mọi phép tính, không bị ảnh hưởng khi
+        # Windows chỉnh lại đồng hồ hệ thống (time.time có thể nhảy lùi/tiến).
+        event_ts = time.perf_counter()
         if not self.is_active:
             return
 
@@ -52,8 +56,7 @@ class BluetoothTrigger(QObject):
         if not self._is_trigger_key(key):
             return
 
-        current_time = time.time()
-        event_ts = time.perf_counter()
+        current_time = event_ts
 
         # --- Theo dõi đè cò: chỉ xử lý ở lần nhấn đầu tiên ---
         # (Windows tự lặp sự kiện on_press khi giữ phím, nên cần lọc)
@@ -80,11 +83,14 @@ class BluetoothTrigger(QObject):
             logger.info("⏳ Bỏ qua tín hiệu (đang trong thời gian cooldown).")
 
     def on_release(self, key):
+        # Mốc nhả cò lấy trước mọi kiểm tra khác để không cộng thêm độ trễ xử lý.
+        release_ts = time.perf_counter()
         # Logic bắn đơn vẫn bỏ qua việc nhả phím (tránh kẹt cò từ remote Bluetooth).
         # Chỉ dùng sự kiện nhả để báo kết thúc đè cò cho chế độ liên thanh.
         if self._is_trigger_key(key) and self._key_down:
             self._key_down = False
-            self.released.emit(time.perf_counter())
+            self._last_key_event = release_ts
+            self.released.emit(release_ts)
 
     def activate(self):
         """Bật chức năng lắng nghe."""

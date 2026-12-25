@@ -368,8 +368,22 @@ class ApplicationController(QMainWindow):
         self.stacked_widget.setCurrentWidget(self.main_menu)
 
 
+def request_high_resolution_timer():
+    """Windows: yêu cầu độ phân giải đồng hồ 1 ms (mặc định ~15,6 ms) để nhịp bắn liên thanh
+    của timer 5 ms không bị trễ/nhảy theo bước 15 ms. Tự trả lại khi thoát tiến trình."""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+
+        ctypes.windll.winmm.timeBeginPeriod(1)
+    except Exception as e:
+        logging.getLogger(__name__).warning(f"Không đặt được độ phân giải timer 1 ms: {e}")
+
+
 if __name__ == "__main__":
     multiprocessing.freeze_support()
+    request_high_resolution_timer()
     app = QApplication(sys.argv)
 
     app.setStyle("Fusion")

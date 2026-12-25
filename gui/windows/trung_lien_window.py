@@ -35,6 +35,8 @@ class TrungLienWindow(QMainWindow):
     # chọn trong Cài đặt (khóa "burst_max_shots"). Bóp nhanh vẫn có thể chỉ ra 1 viên.
     MAX_BURST_SHOTS = 7
     MIN_BURST_SHOTS = 2
+    # Độ trễ tối đa (giây) của giao diện so với lúc nhấn cò mà vẫn tính nhịp từ lúc nhấn
+    MAX_START_LAG = 0.25
     # Chu kỳ kiểm tra thời điểm bắn của liên thanh (ms)
     BURST_TICK_MS = 5
 
@@ -467,10 +469,15 @@ class TrungLienWindow(QMainWindow):
         - Bắn thiếu (giao diện bận chưa kịp tick): để loạt chạy tiếp theo đúng nhịp cho đến
           khi đủ số viên rồi mới dừng, không bắn dồn các viên cùng lúc.
         """
-        if self._burst_press_ts is not None and release_ts > 0.0:
-            hold = release_ts - self._burst_press_ts
-        else:
-            hold = time.perf_counter() - self._burst_start_time
+        # Thời gian giữ cò thật = mốc nhả - mốc nhấn (cùng đồng hồ perf_counter, cùng đo tại
+        # luồng nghe phím). Thiếu mốc nhả (tín hiệu cũ) thì tạm lấy thời điểm hiện tại.
+        press = (
+            self._burst_press_ts
+            if self._burst_press_ts is not None
+            else self._burst_start_time
+        )
+        release = release_ts if release_ts > 0.0 else time.perf_counter()
+        hold = release - press
         expected = self._expected_shots_for_hold(hold)
         fired = self._burst_shots_fired
         logger.info(
@@ -504,14 +511,20 @@ class TrungLienWindow(QMainWindow):
         self._burst_target = None
         self._burst_active = True
 
-        # Mốc nhấn cò thật (đo tại luồng nghe phím). Nếu giao diện xử lý trễ thì tính nhịp bắn
-        # từ mốc này; mốc không hợp lệ (quá cũ / chưa có) thì dùng thời điểm hiện tại.
+        # Mốc nhấn cò thật (đo tại luồng nghe phím) luôn được dùng để tính thời gian giữ cò,
+        # dù giao diện xử lý trễ bao lâu. Chỉ khi không có mốc hợp lệ mới lấy giờ hiện tại.
         now = time.perf_counter()
-        if press_ts > 0.0 and 0.0 <= now - press_ts <= 0.5:
+        if 0.0 < press_ts <= now:
             self._burst_press_ts = press_ts
         else:
-            self._burst_press_ts = None
+            self._burst_press_ts = now
             press_ts = now
+
+        # Nhịp bắn tính từ mốc nhấn thật nếu giao diện trễ không quá một nhịp (viên đầu
+        # chỉ muộn tối đa một nhịp). Trễ hơn thì tính nhịp từ bây giờ để không bắn dồn
+        # nhiều viên cùng lúc; số viên cuối cùng vẫn được chốt theo thời gian giữ thật.
+        max_lag = min(self.MAX_START_LAG, self._burst_interval)
+        self._burst_start_time = press_ts if now - press_ts <= max_lag else now
 
         self.shot_results = []
         self.current_shot_index = -1
@@ -531,7 +544,6 @@ class TrungLienWindow(QMainWindow):
             f"(tối đa {self._burst_limit} viên)."
         )
 
-        self._burst_start_time = press_ts
         self.burst_timer.start()
         # Viên đầu tiên bắn ngay khi bóp cò
         self._on_burst_tick()

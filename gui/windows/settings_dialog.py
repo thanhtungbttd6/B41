@@ -5,10 +5,11 @@ import os
 from datetime import datetime
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QImage, QPixmap
+from PySide6.QtGui import QGuiApplication, QImage, QPixmap
 from PySide6.QtWidgets import (
     QDialog,
     QFileDialog,
+    QFrame,
     QGraphicsOpacityEffect,
     QGroupBox,
     QHBoxLayout,
@@ -16,9 +17,11 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMessageBox,
     QPushButton,
+    QScrollArea,
     QSlider,
     QSpinBox,
     QVBoxLayout,
+    QWidget,
 )
 
 from config import APP_DATA_DIR
@@ -124,18 +127,34 @@ class SettingsDialog(QDialog):
         """)
 
     def _build_ui(self):
+        # Cửa sổ có thể cao hơn màn hình (nhiều khung CÀI ĐẶT xếp dọc), nên toàn bộ nội
+        # dung được cuộn; chỉ hàng nút Lưu/Hủy ở ngoài vùng cuộn để luôn thấy được, kể cả
+        # khi màn hình thấp hoặc thanh taskbar chiếm nhiều chỗ.
         root = QVBoxLayout(self)
-        root.setContentsMargins(20, 16, 20, 16)
-        root.setSpacing(10)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+
+        scroll = QScrollArea(self)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        root.addWidget(scroll, 1)
+
+        content = QWidget()
+        scroll.setWidget(content)
+
+        content_layout = QVBoxLayout(content)
+        content_layout.setContentsMargins(20, 16, 20, 16)
+        content_layout.setSpacing(10)
 
         title = QLabel("CÀI ĐẶT")
         title.setObjectName("dialogTitle")
         title.setAlignment(Qt.AlignCenter)
-        root.addWidget(title)
+        content_layout.addWidget(title)
 
         body = QHBoxLayout()
         body.setSpacing(14)
-        root.addLayout(body, 1)
+        content_layout.addLayout(body, 1)
 
         # ----- Cột trái: thông tin hiển thị + model AI -----
         left = QVBoxLayout()
@@ -270,8 +289,16 @@ class SettingsDialog(QDialog):
         images_layout.addStretch(1)
         body.addWidget(images_box, 1)
 
-        # ----- Hàng nút dưới cùng -----
-        bottom = QHBoxLayout()
+        # ----- Hàng nút dưới cùng: NGOÀI vùng cuộn nên luôn hiện, kể cả khi nội dung
+        # phía trên dài hơn màn hình -----
+        bottom_bar = QWidget()
+        bottom_bar.setObjectName("bottomBar")
+        bottom_bar.setStyleSheet(
+            f"QWidget#bottomBar {{ background-color: {COLORS['surface']}; "
+            f"border-top: 1px solid {COLORS['border']}; }}"
+        )
+        bottom = QHBoxLayout(bottom_bar)
+        bottom.setContentsMargins(20, 12, 20, 12)
         self.restore_button = QPushButton("Khôi phục mặc định")
         self.restore_button.setObjectName("secondary")
         self.restore_button.setCursor(Qt.PointingHandCursor)
@@ -287,7 +314,34 @@ class SettingsDialog(QDialog):
         self.save_button.clicked.connect(self._on_save)
         bottom.addWidget(self.cancel_button)
         bottom.addWidget(self.save_button)
-        root.addLayout(bottom)
+        root.addWidget(bottom_bar)
+
+        self._fit_to_screen(content)
+
+    def _fit_to_screen(self, content: QWidget):
+        """Giới hạn kích thước cửa sổ theo vùng màn hình còn trống (trừ taskbar), và cho
+        phép người dùng kéo giãn thêm nếu muốn. Tránh trường hợp cửa sổ cao hơn màn hình
+        và hàng nút Lưu/Hủy bị che khuất phía dưới."""
+        screen = self.screen() or QGuiApplication.primaryScreen()
+        available = screen.availableGeometry() if screen else None
+
+        preferred = content.sizeHint()
+        margin = 72  # chỗ chừa cho tiêu đề cửa sổ + hàng nút + viền
+        if available is not None:
+            max_w = max(480, available.width() - 40)
+            max_h = max(360, available.height() - 40)
+        else:
+            max_w, max_h = 1000, 700
+
+        width = min(preferred.width() + 24, max_w)
+        height = min(preferred.height() + margin, max_h)
+        self.resize(width, height)
+        self.setMinimumSize(480, 360)
+
+        if available is not None:
+            x = available.x() + max(0, (available.width() - width) // 2)
+            y = available.y() + max(0, (available.height() - height) // 2)
+            self.move(x, y)
 
     def _load_values(self):
         for key, edit in self.text_edits.items():
