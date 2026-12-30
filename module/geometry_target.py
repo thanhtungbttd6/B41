@@ -306,17 +306,6 @@ def evaluate_offset(analysis: dict, aim_point, params: dict | None = None) -> di
     }
 
 
-def offset_text(result: dict) -> str:
-    """Mô tả độ lệch theo phần trăm bề dày thanh đen, dùng để hiển thị trên giao diện."""
-    dx, dy = result.get("dx"), result.get("dy")
-    if dx is None or dy is None:
-        return "--"
-    fx, fy = dx * 100, dy * 100
-    horiz = "phải" if fx > 0 else "trái"
-    vert = "thấp" if fy > 0 else "cao"
-    return f"{horiz} {abs(fx):.0f}% · {vert} {abs(fy):.0f}%"
-
-
 def draw_analysis(img_bgr: np.ndarray, analysis: dict | None, aim_point=None) -> np.ndarray:
     """Vẽ nhẹ kết quả xác thực hình học lên ảnh để debug/hiển thị: khung thanh đen + tâm."""
     out = img_bgr.copy()

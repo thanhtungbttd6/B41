@@ -10,7 +10,7 @@ from PySide6.QtCore import QObject, Signal, Slot
 
 from config import APP_DATA_DIR
 from module.detection_module import ObjectDetector
-from module.geometry_target import analyze_target, evaluate_offset, offset_text
+from module.geometry_target import analyze_target, evaluate_offset
 from utils.branding import save_config
 from utils.processing import check_object_center
 
@@ -372,13 +372,11 @@ class ProcessingWorker(QObject):
             analysis = analyze_target(photo_frame, target_box, self.geometry_params)
             offset_result = None
             geom_label = "TRÚNG"  # mặc định khi không xác thực được hình học (xem docstring analyze_target)
-            offset_display = "--"
             dx = dy = None
 
             if analysis is not None:
                 offset_result = evaluate_offset(analysis, aim_point, self.geometry_params)
                 dx, dy = offset_result["dx"], offset_result["dy"]
-                offset_display = offset_text(offset_result)
                 geom_label = (
                     "TRÚNG TÂM"
                     if offset_result["verdict"] == "TRUNG_TAM"
@@ -416,7 +414,6 @@ class ProcessingWorker(QObject):
                 "coords": aim_point,
                 "verdict": offset_result["verdict"] if offset_result else None,
                 "geom_label": geom_label,
-                "offset_text": offset_display,
                 "horizontal": offset_result["horizontal"] if offset_result else None,
                 "vertical": offset_result["vertical"] if offset_result else None,
                 "dx": dx,
@@ -444,7 +441,6 @@ class ProcessingWorker(QObject):
                 "coords": aim_point,
                 "verdict": None,
                 "geom_label": "TRƯỢT",
-                "offset_text": "--",
                 "horizontal": None,
                 "vertical": None,
                 "dx": None,
@@ -464,7 +460,6 @@ class ProcessingWorker(QObject):
             "target_detected_raw": target_detected_raw,
             "verdict": result_data.get("verdict"),
             "label": result_data.get("geom_label", "TRƯỢT"),
-            "offset_text": result_data.get("offset_text", "--"),
             "horizontal": result_data.get("horizontal"),
             "vertical": result_data.get("vertical"),
             "dx": result_data.get("dx"),

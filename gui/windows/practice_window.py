@@ -303,7 +303,6 @@ class PracticeWindow(QMainWindow):
             target_name=display_target_name,
             score=display_score_text,
             result_frame=final_image_to_display,
-            offset_text=result.get("offset_text"),
         )
 
     def shutdown_components(self):

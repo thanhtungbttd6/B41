@@ -551,14 +551,10 @@ class MainGui(QWidget):
         self.camera_view_label.setPixmap(QPixmap())
         self.camera_view_label.setText(message)
 
-    def update_results(self, target_name, score, result_frame, offset_text=None):
-        """offset_text (tùy chọn): mô tả độ lệch 2 trục khi xác thực được hình học, ví dụ
-        "phải 12% · thấp 5%". None/"--" thì không hiển thị thêm phần này (tương thích
-        ngược với các lần gọi cũ chỉ có target_name/score/result_frame)."""
-        name_text = f"Tên mục tiêu: {target_name}"
-        if offset_text and offset_text != "--":
-            name_text += f"  ·  Lệch: {offset_text}"
-        self.target_name_label.setText(name_text)
+    def update_results(self, target_name, score, result_frame):
+        """`score` đã là nhãn kết quả đầy đủ (TRÚNG TÂM / LỆCH TRÁI, THẤP / TRÚNG / TRƯỢT),
+        không kèm số liệu phần trăm — chỉ báo hướng lệch, không báo mức độ."""
+        self.target_name_label.setText(f"Tên mục tiêu: {target_name}")
         self.score_label.setText(f"Kết quả: {score}")
 
         pad_v = scaled(6, self.scale_factor)
