@@ -21,6 +21,11 @@ class AudioManager:
 
     SEQUENCE_POLL_MS = 15
 
+    # Tên (không gồm .mp3) của các file đọc kết quả theo 2 trục, dùng khi xác thực hình
+    # học thành công (xem module/geometry_target.py + core/worker.py). Tùy chọn: thiếu
+    # file nào thì build_result_announcement() tự phát "hit" thay thế, không lỗi.
+    RESULT_ANNOUNCE_SOUNDS = ["trung_tam", "lech", "trai", "phai", "cao", "thap"]
+
     def __init__(self):
         self._queue = []
         self._seq_channel = None
@@ -64,6 +69,36 @@ class AudioManager:
                     logger.error(f"Lỗi khi tải file âm thanh '{name}': {e}")
             else:
                 logger.warning(f"Không tìm thấy file âm thanh: {sound_path}")
+
+        # Âm thanh đọc độ lệch theo 2 trục (tùy chọn): "trúng tâm", "lệch" + "trái"/"phải"
+        # + "cao"/"thấp". Thiếu file không coi là lỗi vì đã có "hit" làm dự phòng.
+        for name in self.RESULT_ANNOUNCE_SOUNDS:
+            sound_path = os.path.join(sounds_dir, f"{name}.mp3")
+            if os.path.exists(sound_path):
+                try:
+                    self.sounds[name] = pygame.mixer.Sound(sound_path)
+                except pygame.error as e:
+                    logger.error(f"Lỗi khi tải file âm thanh '{name}': {e}")
+            else:
+                logger.info(f"Chưa có file âm thanh tùy chọn: {sound_path}")
+
+    def build_result_announcement(self, verdict, horizontal, vertical):
+        """Danh sách âm thanh đọc kết quả một phát TRÚNG, theo độ lệch 2 trục.
+
+        - Trúng tâm: trung_tam.mp3 (thiếu file thì dùng hit.mp3).
+        - Lệch: lech + (trai|phai) + (cao|thap), ví dụ "lệch trái cao".
+          Thiếu file thì phát hit.mp3 (người bắn biết đã trúng, dù không nghe rõ hướng).
+        - Không xác thực được hình học (verdict=None): hit.mp3 như hành vi cũ.
+        """
+        if verdict == "TRUNG_TAM":
+            return ["trung_tam"] if self.has_sound("trung_tam") else ["hit"]
+        if verdict != "LECH":
+            return ["hit"]
+        sequence = ["lech"] + [x for x in (horizontal, vertical) if x]
+        if all(self.has_sound(name) for name in sequence):
+            return sequence
+        logger.warning(f"Thiếu file âm thanh để đọc kết quả lệch: {sequence}")
+        return ["hit"]
 
     def has_sound(self, name: str) -> bool:
         """Kiểm tra một âm thanh đã được tải thành công hay chưa."""

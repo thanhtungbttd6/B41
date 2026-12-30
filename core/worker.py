@@ -10,6 +10,7 @@ from PySide6.QtCore import QObject, Signal, Slot
 
 from config import APP_DATA_DIR
 from module.detection_module import ObjectDetector
+from module.geometry_target import analyze_target, evaluate_offset, offset_text
 from utils.branding import save_config
 from utils.processing import check_object_center
 
@@ -41,6 +42,9 @@ class ProcessingWorker(QObject):
         self._initialize_detector()
 
         self.confidence_threshold = self.config.get("yolo_confidence_threshold", 0.40)
+        # Tham số cho bước xác thực hình học + tính độ lệch sau khi YOLO nhận diện trúng
+        # (xem module/geometry_target.py). Đọc từ config.json khóa "geometry_target" nếu có.
+        self.geometry_params = self.config.get("geometry_target")
         logger.info(
             f"Worker initialized with confidence threshold: {self.confidence_threshold}"
         )
@@ -363,6 +367,40 @@ class ProcessingWorker(QObject):
             aim_point = hit_info["shot_point_absolute"]
             target_box = hit_info["box"]
 
+            # Xác thực lại bằng hình học TRƯỚC khi vẽ bất cứ gì lên photo_frame (vẽ đè có
+            # thể trúng ngay vào thanh đen tại điểm ngắm, làm sai lệch phép đo).
+            analysis = analyze_target(photo_frame, target_box, self.geometry_params)
+            offset_result = None
+            geom_label = "TRÚNG"  # mặc định khi không xác thực được hình học (xem docstring analyze_target)
+            offset_display = "--"
+            dx = dy = None
+
+            if analysis is not None:
+                offset_result = evaluate_offset(analysis, aim_point, self.geometry_params)
+                dx, dy = offset_result["dx"], offset_result["dy"]
+                offset_display = offset_text(offset_result)
+                geom_label = (
+                    "TRÚNG TÂM"
+                    if offset_result["verdict"] == "TRUNG_TAM"
+                    else offset_result["label"].upper()
+                )
+                bx, by, bbw, bbh = (int(v) for v in analysis["bbox"])
+                cv2.rectangle(photo_frame, (bx, by), (bx + bbw, by + bbh), (210, 205, 90), 1)
+                cx, cy = analysis["center"]
+                cv2.drawMarker(
+                    photo_frame, (int(round(cx)), int(round(cy))), (255, 200, 0),
+                    markerType=cv2.MARKER_CROSS, markerSize=12, thickness=1,
+                )
+                logger.info(
+                    f"🔎 Xác thực hình học OK | tâm=({cx:.1f},{cy:.1f}) "
+                    f"bề dày={analysis['unit_px']:.1f}px | {geom_label} | dx={dx:.2f} dy={dy:.2f}"
+                )
+            else:
+                logger.info(
+                    "🔎 Không xác thực được hình học (ảnh mờ/thiếu sáng/bị che) — "
+                    "giữ kết quả TRÚNG thô, không có số liệu độ lệch."
+                )
+
             # Chỉ vẽ lên photo_frame để hiển thị; ảnh dataset dùng clean_frame
             cv2.circle(
                 photo_frame,
@@ -376,6 +414,13 @@ class ProcessingWorker(QObject):
                 "score": 1,
                 "image": photo_frame,
                 "coords": aim_point,
+                "verdict": offset_result["verdict"] if offset_result else None,
+                "geom_label": geom_label,
+                "offset_text": offset_display,
+                "horizontal": offset_result["horizontal"] if offset_result else None,
+                "vertical": offset_result["vertical"] if offset_result else None,
+                "dx": dx,
+                "dy": dy,
             }
 
             self._save_training_hit(clean_frame, timestamp, target_box, detected_name)
@@ -397,6 +442,13 @@ class ProcessingWorker(QObject):
                 "score": 0,
                 "image": photo_frame,
                 "coords": aim_point,
+                "verdict": None,
+                "geom_label": "TRƯỢT",
+                "offset_text": "--",
+                "horizontal": None,
+                "vertical": None,
+                "dx": None,
+                "dy": None,
             }
             target_detected_raw = "Trượt"
 
@@ -410,6 +462,13 @@ class ProcessingWorker(QObject):
             "coords": result_data.get("coords"),
             "image_path": timestamp,
             "target_detected_raw": target_detected_raw,
+            "verdict": result_data.get("verdict"),
+            "label": result_data.get("geom_label", "TRƯỢT"),
+            "offset_text": result_data.get("offset_text", "--"),
+            "horizontal": result_data.get("horizontal"),
+            "vertical": result_data.get("vertical"),
+            "dx": result_data.get("dx"),
+            "dy": result_data.get("dy"),
         }
 
         self.finished.emit(final_package)
