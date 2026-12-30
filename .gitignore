@@ -7,3 +7,10 @@ runs/
 *.jpg
 *.png
 .DS_Store
+
+# Sinh ra bởi dong-goi.bat — không commit (nặng, chỉ dùng cục bộ trên máy build)
+build_venv/
+build/
+dist/
+installers/
+assets/models/

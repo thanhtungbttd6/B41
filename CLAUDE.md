@@ -27,6 +27,26 @@ khi đang phát triển. Model YOLO (`bia_so_15.pt`, không nằm trong repo vì
 trỏ đúng tên trong `config.json: yolo_model_name` trước khi chạy; thiếu model thì worker
 log lỗi `"Không tìm thấy file model..."` nhưng ứng dụng vẫn mở được (không crash).
 
+## Đóng gói bản cài đặt
+
+`dong-goi.bat` (gốc repo) tự động hóa toàn bộ: tạo venv riêng sạch (`build_venv`, xóa
+venv cũ mỗi lần chạy để không lẫn gói thừa từ môi trường dev) → cài PyTorch **bản CPU**
+qua `--index-url https://download.pytorch.org/whl/cpu` (bản mặc định trên PyPI có CUDA,
+nặng gấp nhiều lần, không cần thiết vì app chỉ chạy YOLO theo từng phát bắn, không cần
+GPU) → cài `requirements.txt` → build bằng `ShootingApp_B41.spec` (PyInstaller, `onedir`,
+tắt UPX — UPX hay bị antivirus cách ly và gây lỗi `"Failed to start embedded python
+interpreter!"` đã từng gặp) → tải `vc_redist.x64.exe` → đóng gói bằng Inno Setup
+(`installer_script.iss`, đã lưu UTF-8-BOM để Inno Setup đọc đúng tên tiếng Việt có dấu).
+`requirements.txt` đã được rà soát lại, chỉ còn các gói thực sự được `import` trong mã
+nguồn (trước đây có hàng loạt gói không dùng tới như `pandas`, `scipy`, `matplotlib`,
+`pyarmor`, và các gói `pyobjc-*` chỉ cho macOS lại bị ghim phiên bản cứng khiến
+`pip install` thất bại ngay trên máy Windows).
+
+`setup.py` (biên dịch mã nguồn sang Cython) là tàn dư từ lần thử trước, **không được
+`dong-goi.bat` dùng tới** — nếu cần bảo vệ mã nguồn kỹ hơn UPX/.pyc mặc định của
+PyInstaller thì đây là hướng có thể làm tiếp, nhưng chưa được kiểm chứng ổn định nên
+không đưa vào quy trình đóng gói mặc định.
+
 Không có bộ test tự động (`pytest`) trong repo. Khi sửa logic xử lý ảnh, cách kiểm tra
 nhanh nhất là viết một script rời ở ngoài thư mục nguồn (ví dụ `/tmp/test_xxx.py`), import
 thẳng module cần kiểm tra và chạy trên ảnh mẫu — xem cách làm trong lịch sử commit của

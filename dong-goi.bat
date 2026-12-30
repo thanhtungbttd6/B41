@@ -1,0 +1,216 @@
+@echo off
+chcp 65001 >nul
+REM ============================================================================
+REM  dong-goi.bat — Đóng gói "Kiểm tra đường ngắm súng hỏa lực B41 2.0"
+REM  thành 1 file cài đặt .exe duy nhất để gửi khách hàng.
+REM
+REM  Chỉ cần double-click file này. Mọi bước (tạo môi trường sạch, cài thư viện,
+REM  build bằng PyInstaller, đóng gói Inno Setup) đều tự động, có kiểm tra lỗi ở
+REM  từng bước và dừng lại với thông báo rõ ràng nếu có vấn đề (không tự tắt cửa
+REM  sổ khi lỗi, để bạn đọc được nguyên nhân).
+REM
+REM  Yêu cầu trên máy build (không phải máy khách hàng):
+REM   - Python 3.10-3.12 đã cài, có trong PATH (hoặc dùng Python Launcher "py").
+REM   - Inno Setup 6 đã cài (tải tại https://jrsoftware.org/isdl.php) — chỉ cần
+REM     cho máy BUILD, khách hàng không cần cài gì thêm ngoài file .exe kết quả.
+REM   - Có mạng để tải PyTorch bản CPU (nhẹ) và VC++ Redistributable 1 lần.
+REM ============================================================================
+
+setlocal enabledelayedexpansion
+cd /d "%~dp0"
+
+echo.
+echo ============================================================
+echo   DONG GOI: Kiem tra duong ngam sung hoa luc B41 2.0
+echo ============================================================
+echo.
+
+REM ---------------------------------------------------------------------------
+REM 1) Tim Python
+REM ---------------------------------------------------------------------------
+set "PYLAUNCH="
+py -3 --version >nul 2>&1
+if not errorlevel 1 (
+    set "PYLAUNCH=py -3"
+) else (
+    python --version >nul 2>&1
+    if not errorlevel 1 (
+        set "PYLAUNCH=python"
+    )
+)
+
+if not defined PYLAUNCH (
+    echo [LOI] Khong tim thay Python. Hay cai Python 3.10-3.12 ^(python.org^)
+    echo       va nho tich "Add python.exe to PATH" luc cai, roi chay lai file nay.
+    goto :fail
+)
+
+echo [OK] Dung Python: %PYLAUNCH%
+%PYLAUNCH% --version
+
+REM ---------------------------------------------------------------------------
+REM 2) Tao moi truong ao SACH (xoa cai cu neu co) — day la buoc quan trong nhat
+REM    de ban dong goi NHE va ON DINH: khong bi lan cac goi thua/xung dot phien
+REM    ban dang nam trong moi truong Python phat trien hang ngay cua ban.
+REM ---------------------------------------------------------------------------
+echo.
+echo [1/6] Tao moi truong ao rieng de dong goi (build_venv)...
+if exist "build_venv" (
+    echo       Dang xoa build_venv cu de dam bao sach...
+    rmdir /s /q "build_venv"
+)
+%PYLAUNCH% -m venv build_venv
+if errorlevel 1 (
+    echo [LOI] Khong tao duoc moi truong ao build_venv.
+    goto :fail
+)
+
+set "VENV_PY=%cd%\build_venv\Scripts\python.exe"
+set "VENV_PYINSTALLER=%cd%\build_venv\Scripts\pyinstaller.exe"
+if not exist "%VENV_PY%" (
+    echo [LOI] Khong thay %VENV_PY% sau khi tao venv.
+    goto :fail
+)
+
+REM ---------------------------------------------------------------------------
+REM 3) Cai thu vien: PyTorch ban CPU truoc (nhe hon ban CUDA mac dinh rat nhieu,
+REM    vi ung dung chi chay nhan dien YOLO tung phat ban, khong can GPU), sau do
+REM    moi cai requirements.txt.
+REM ---------------------------------------------------------------------------
+echo.
+echo [2/6] Cai dat thu vien ^(co the mat vai phut lan dau^)...
+"%VENV_PY%" -m pip install --upgrade pip --quiet
+if errorlevel 1 goto :pipfail
+
+echo       - Cai PyTorch ban CPU ^(nhe^)...
+"%VENV_PY%" -m pip install torch==2.2.2 torchvision==0.17.2 --index-url https://download.pytorch.org/whl/cpu --quiet
+if errorlevel 1 goto :pipfail
+
+echo       - Cai cac thu vien con lai tu requirements.txt...
+"%VENV_PY%" -m pip install -r requirements.txt -c constraints.txt --quiet
+if errorlevel 1 goto :pipfail
+
+goto :pipok
+:pipfail
+echo [LOI] Cai thu vien that bai. Kiem tra ket noi mang roi chay lai file nay.
+goto :fail
+:pipok
+
+REM ---------------------------------------------------------------------------
+REM 4) Kiem tra co model YOLO (.pt) de dong goi san cho khach hang khong.
+REM ---------------------------------------------------------------------------
+echo.
+echo [3/6] Kiem tra model YOLO...
+if exist "assets\models\*.pt" (
+    echo [OK] Tim thay model trong assets\models\ — se duoc dong goi vao ban cai dat.
+) else (
+    echo [CANH BAO] Khong thay file model ^(*.pt^) trong assets\models\.
+    echo            Ban cai dat se KHONG kem model — khach hang se phai tu dat file
+    echo            model vao thu muc du lieu ung dung sau khi cai ^(xem CLAUDE.md^).
+    echo            De dong goi san: dat file .pt vao "assets\models\" roi chay lai.
+)
+
+REM ---------------------------------------------------------------------------
+REM 5) Don dep ban build cu va chay PyInstaller
+REM ---------------------------------------------------------------------------
+echo.
+echo [4/6] Don dep ban build cu...
+if exist "build" rmdir /s /q "build"
+if exist "dist" rmdir /s /q "dist"
+
+echo.
+echo [5/6] Dong goi bang PyInstaller ^(co the mat vai phut^)...
+if not exist "%VENV_PYINSTALLER%" (
+    echo [LOI] Khong thay %VENV_PYINSTALLER% — cai thu vien o buoc truoc co the da loi.
+    goto :fail
+)
+"%VENV_PYINSTALLER%" --noconfirm --clean ShootingApp_B41.spec
+if errorlevel 1 (
+    echo [LOI] PyInstaller bao loi — xem chi tiet log mau do o tren.
+    goto :fail
+)
+
+if not exist "dist\ShootingApp_B41\ShootingApp_B41.exe" (
+    echo [LOI] Khong thay dist\ShootingApp_B41\ShootingApp_B41.exe sau khi build.
+    echo       PyInstaller co the da chay nhung thieu buoc tao file .exe.
+    goto :fail
+)
+echo [OK] Da tao xong: dist\ShootingApp_B41\ShootingApp_B41.exe
+
+REM ---------------------------------------------------------------------------
+REM 6) Tai Visual C++ Redistributable (neu chua co san) de Inno Setup kem vao
+REM    ban cai dat — tranh dung loi "Failed to start embedded python interpreter"
+REM    tren may khach hang chua tung cai phan mem C++ nao.
+REM ---------------------------------------------------------------------------
+echo.
+echo [6/6] Chuan bi Visual C++ Redistributable...
+if not exist "installers" mkdir "installers"
+if exist "installers\vc_redist.x64.exe" (
+    echo [OK] Da co san installers\vc_redist.x64.exe, bo qua tai lai.
+) else (
+    echo       Dang tai vc_redist.x64.exe tu Microsoft...
+    curl -L --fail -o "installers\vc_redist.x64.exe" "https://aka.ms/vs/17/release/vc_redist.x64.exe"
+    if errorlevel 1 (
+        echo [CANH BAO] Khong tai duoc VC++ Redistributable ^(co the do mang^).
+        echo            Ban cai dat van duoc tao nhung se KHONG kem theo redist nay.
+        echo            Neu may khach hang bao loi mo ung dung, hay cai thu cong tai:
+        echo            https://aka.ms/vs/17/release/vc_redist.x64.exe
+        del "installers\vc_redist.x64.exe" >nul 2>&1
+    )
+)
+
+REM ---------------------------------------------------------------------------
+REM 7) Tim Inno Setup (ISCC.exe) va dong goi file cai dat cuoi cung
+REM ---------------------------------------------------------------------------
+echo.
+echo Dang tim trinh bien dich Inno Setup ^(ISCC.exe^)...
+REM Luu bien ProgramFiles(x86) ra bien rieng TRUOC, khong dung truc tiep trong khoi
+REM lenh co dau ngoac — ten bien chua "(x86)" se lam loi cu phap neu dat trong
+REM mot khoi "( ... )" cua batch (dau ngoac bi tinh la mo/dong khoi).
+set "PF86=%ProgramFiles(x86)%"
+set "PF64=%ProgramFiles%"
+
+set "ISCC="
+if exist "%PF86%\Inno Setup 6\ISCC.exe" set "ISCC=%PF86%\Inno Setup 6\ISCC.exe"
+if not defined ISCC if exist "%PF64%\Inno Setup 6\ISCC.exe" set "ISCC=%PF64%\Inno Setup 6\ISCC.exe"
+if not defined ISCC if exist "%PF86%\Inno Setup 5\ISCC.exe" set "ISCC=%PF86%\Inno Setup 5\ISCC.exe"
+if not defined ISCC (
+    where ISCC.exe >nul 2>&1
+    if not errorlevel 1 set "ISCC=ISCC.exe"
+)
+
+if not defined ISCC (
+    echo [LOI] Khong tim thay Inno Setup ^(ISCC.exe^).
+    echo       Hay cai Inno Setup 6 tai: https://jrsoftware.org/isdl.php
+    echo       roi chay lai file dong-goi.bat nay.
+    goto :fail
+)
+echo [OK] Dung Inno Setup: %ISCC%
+
+echo.
+echo Dang tao file cai dat cuoi cung...
+"%ISCC%" installer_script.iss
+if errorlevel 1 (
+    echo [LOI] Inno Setup bao loi khi bien dich installer_script.iss.
+    goto :fail
+)
+
+echo.
+echo ============================================================
+echo   HOAN TAT!
+echo   File cai dat nam trong thu muc: installers\
+echo ============================================================
+start "" explorer "installers"
+goto :end
+
+:fail
+echo.
+echo ============================================================
+echo   DONG GOI THAT BAI — xem thong bao loi o tren de biet nguyen nhan.
+echo ============================================================
+pause
+exit /b 1
+
+:end
+pause
+exit /b 0

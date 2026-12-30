@@ -1,59 +1,25 @@
-altgraph==0.17.4
-certifi==2025.7.14
-charset-normalizer==3.4.2
-contourpy==1.3.3
-cycler==0.12.1
-filelock==3.18.0
-fonttools==4.59.0
-fsspec==2025.7.0
-getmac==0.9.5
-idna==3.10
-inputs==0.5
-Jinja2==3.1.6
-kiwisolver==1.4.8
-macholib==1.16.3
-MarkupSafe==3.0.2
-matplotlib==3.10.5
-mpmath==1.3.0
-networkx==3.5
+# requirements.txt — CHỈ liệt kê các gói được import TRỰC TIẾP trong mã nguồn
+# (đã rà soát bằng cách quét toàn bộ import của repo). Các gói phụ thuộc gián tiếp
+# (certifi, Jinja2, sympy, filelock, pyparsing, pillow, ...) KHÔNG liệt kê ở đây —
+# để pip tự giải quyết đúng phiên bản phù hợp hệ điều hành, tránh lỗi "no matching
+# distribution" khi một gói chỉ có bản build cho macOS (ví dụ pyobjc-*) bị ghim cứng
+# vào máy Windows của khách hàng. Bản cũ đã gặp đúng lỗi này.
+#
+# QUAN TRỌNG: torch/torchvision KHÔNG cài qua file này, vì bản PyPI mặc định là bản
+# có CUDA (vài GB, tải lâu/dễ lỗi mạng và làm bản cài đặt nặng gấp nhiều lần không cần
+# thiết — ứng dụng chỉ chạy nhận diện YOLO theo từng phát bắn trên CPU, không cần GPU).
+# Hãy cài theo đúng 2 lệnh ở README.md / CLAUDE.md (dùng --index-url CPU của PyTorch)
+# TRƯỚC KHI chạy `pip install -r requirements.txt`. dong-goi.bat đã tự làm việc này.
+
 numpy==1.26.4
 opencv-python==4.7.0.68
-packaging==25.0
-pandas==2.3.1
-openpyxl==3.1.2
-pillow==11.3.0
-platformdirs==4.4.0
-psutil==7.0.0
-py-cpuinfo==9.0.0
-pyarmor==9.1.8
-pyarmor.cli.core==7.6.7
+PySide6==6.9.2
 pygame==2.6.1
+pynput==1.8.1
+platformdirs==4.4.0
+ultralytics==8.3.173
+
+# --- Công cụ đóng gói (không phải thư viện runtime của app, nhưng cần có sẵn để
+#     dong-goi.bat chạy được) ---
 pyinstaller==6.15.0
 pyinstaller-hooks-contrib==2025.8
-pynput==1.8.1
-pyobjc-core==11.1
-pyobjc-framework-ApplicationServices==11.1
-pyobjc-framework-Cocoa==11.1
-pyobjc-framework-CoreText==11.1
-pyobjc-framework-Quartz==11.1
-pyparsing==3.2.3
-PySide6_Addons==6.9.2
-PySide6_Essentials==6.9.2
-python-dateutil==2.9.0.post0
-pytz==2025.2
-PyYAML==6.0.2
-requests==2.32.4
-scipy==1.16.1
-setuptools==80.9.0
-shiboken6==6.9.2
-six==1.17.0
-sympy==1.14.0
-torch==2.2.2
-torchaudio==2.2.2
-torchvision==0.17.2
-tqdm==4.67.1
-typing_extensions==4.14.1
-tzdata==2025.2
-ultralytics==8.3.173
-ultralytics-thop==2.0.14
-urllib3==2.5.0
