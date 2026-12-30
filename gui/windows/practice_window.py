@@ -287,8 +287,13 @@ class PracticeWindow(QMainWindow):
 
         if score == 1:
             if is_current_shot:
-                self.audio_manager.enqueue_sounds(["hit"])
-            display_score_text = "TRÚNG"
+                # Xác thực hình học thành công thì đọc theo hướng lệch (trúng tâm/lệch
+                # trái-phải-cao-thấp); không xác thực được thì về tiếng "hit" như cũ.
+                sounds = self.audio_manager.build_result_announcement(
+                    result.get("verdict"), result.get("horizontal"), result.get("vertical")
+                )
+                self.audio_manager.enqueue_sounds(sounds)
+            display_score_text = result.get("label") or "TRÚNG"
         else:
             if is_current_shot:
                 self.audio_manager.enqueue_sounds(["miss"])
@@ -298,6 +303,7 @@ class PracticeWindow(QMainWindow):
             target_name=display_target_name,
             score=display_score_text,
             result_frame=final_image_to_display,
+            offset_text=result.get("offset_text"),
         )
 
     def shutdown_components(self):
@@ -565,6 +571,8 @@ class PracticeWindow(QMainWindow):
             score=1 if result.get("score") == 1 else 0,
             coords=result.get("coords"),
             image_path=image_path,
+            offset_x=result.get("dx"),
+            offset_y=result.get("dy"),
         )
         self._update_session_ui()
 
