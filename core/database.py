@@ -99,6 +99,12 @@ class DatabaseManager:
                 FOREIGN KEY (session_id) REFERENCES sessions (id) ON DELETE CASCADE
             );
         """)
+        # Độ lệch so với tâm bia (đơn vị = bề dày thanh đen): thêm sau, tự nâng cấp DB cũ.
+        self.cursor.execute("PRAGMA table_info(shots)")
+        shot_columns = [row[1] for row in self.cursor.fetchall()]
+        for column in ("offset_x", "offset_y"):
+            if column not in shot_columns:
+                self.cursor.execute(f"ALTER TABLE shots ADD COLUMN {column} REAL")
         self.conn.commit()
 
     # ======================================================================
@@ -256,6 +262,8 @@ class DatabaseManager:
         score: int,
         coords: tuple | None,
         image_path: str | None,
+        offset_x: float | None = None,
+        offset_y: float | None = None,
     ) -> bool:
         try:
             timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -265,8 +273,9 @@ class DatabaseManager:
                 """
                 INSERT INTO shots
                 (session_id, shot_number, target_detected, score,
-                 hit_coordinate_x, hit_coordinate_y, image_path, timestamp)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                 hit_coordinate_x, hit_coordinate_y, image_path, timestamp,
+                 offset_x, offset_y)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     session_id,
@@ -277,6 +286,8 @@ class DatabaseManager:
                     coord_y,
                     image_path,
                     timestamp,
+                    offset_x,
+                    offset_y,
                 ),
             )
             self.conn.commit()

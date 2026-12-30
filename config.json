@@ -5,6 +5,18 @@
     "yolo_imgsz": 320,
     "save_training_images": true,
     "save_debug_frames": false,
+    "geometry_target": {
+        "roi_pad_ratio": 0.30,
+        "bar_min_width_ratio": 0.22,
+        "bar_min_aspect": 1.8,
+        "bar_max_height_ratio": 0.60,
+        "min_bar_thickness_px": 3,
+        "ring_value_margin": 1.08,
+        "ring_max_saturation": 70,
+        "ring_min_ratio": 0.55,
+        "tolerance_ratio": 0.30,
+        "min_tolerance_px": 1.5
+    },
     "labels": {
         "customer_unit_name": "TÊN ĐƠN VỊ KHÁCH HÀNG",
         "app_title": "PHẦN MỀM KIỂM TRA ĐƯỜNG NGẮM SÚNG B41",
