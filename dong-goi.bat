@@ -1,4 +1,16 @@
 @echo off
+REM Luon giu cua so mo, du script ben trong co loi gi hay bi dong bat thuong di
+REM nua (vi du loi cu phap o mot doan nao do): lan chay dau tien (khong co tham
+REM so) se mo mot cua so "cmd /k" moi va goi lai chinh file nay voi tham so danh
+REM dau __RUN__ ben trong do; cua so "/k" KHONG BAO GIO tu dong, ke ca khi script
+REM ben trong gap loi nghiem trong va thoat som — day la cach chac chan nhat de
+REM luon doc duoc thong bao loi, khong phu thuoc vao "pause" o cuoi script co
+REM chay toi duoc hay khong.
+if /i "%~1"=="__RUN__" goto :main
+cmd /k ""%~f0" __RUN__"
+exit /b
+
+:main
 chcp 65001 >nul
 REM ============================================================================
 REM  dong-goi.bat — Đóng gói "Kiểm tra đường ngắm súng hỏa lực B41 2.0"
@@ -196,29 +208,17 @@ REM "Inno Setup 7" khong phai la noi ISCC.exe thuc su nam, chi la noi chua
 REM shortcut .lnk tro toi do thoi.)
 if defined ISCC goto :iscc_done_search
 
-set "ISCC_PS1=%TEMP%\dong_goi_find_iscc.ps1"
+REM Lenh PowerShell duoc truyen qua -EncodedCommand (chuoi Base64 cua UTF-16LE)
+REM thay vi ghi ra file .ps1 tung dong bang echo — tranh hoan toan viec phai
+REM escape dau ngoac/dau | trong batch (nguon loi rat co the da gay tat CMD lan
+REM truoc). Chuoi duoi day giai ma ra dung doan PowerShell: doc tung shortcut
+REM ".lnk" co ten chua "Inno Setup" trong Start Menu, suy ra thu muc cai that su
+REM qua TargetPath, roi kiem tra ISCC.exe ngay canh do.
 set "ISCC_OUT=%TEMP%\dong_goi_iscc_path.txt"
-if exist "%ISCC_PS1%" del "%ISCC_PS1%" >nul 2>&1
-echo $ws = New-Object -ComObject WScript.Shell> "%ISCC_PS1%"
-echo $roots = @("C:\ProgramData\Microsoft\Windows\Start Menu\Programs", "$env:APPDATA\Microsoft\Windows\Start Menu\Programs")>> "%ISCC_PS1%"
-echo foreach ($r in $roots) {>> "%ISCC_PS1%"
-echo     if (Test-Path $r) {>> "%ISCC_PS1%"
-echo         Get-ChildItem -Path $r -Filter "*.lnk" -Recurse -ErrorAction SilentlyContinue ^| Where-Object { $_.FullName -like "*Inno Setup*" } ^| ForEach-Object {>> "%ISCC_PS1%"
-echo             try {>> "%ISCC_PS1%"
-echo                 $target = $ws.CreateShortcut($_.FullName).TargetPath>> "%ISCC_PS1%"
-echo                 if ($target) {>> "%ISCC_PS1%"
-echo                     $dir = Split-Path $target -Parent>> "%ISCC_PS1%"
-echo                     $cand = Join-Path $dir "ISCC.exe">> "%ISCC_PS1%"
-echo                     if (Test-Path $cand) { Write-Output $cand; exit }>> "%ISCC_PS1%"
-echo                 }>> "%ISCC_PS1%"
-echo             } catch {}>> "%ISCC_PS1%"
-echo         }>> "%ISCC_PS1%"
-echo     }>> "%ISCC_PS1%"
-echo }>> "%ISCC_PS1%"
+set "ISCC_PS_B64=JAB3AHMAIAA9ACAATgBlAHcALQBPAGIAagBlAGMAdAAgAC0AQwBvAG0ATwBiAGoAZQBjAHQAIABXAFMAYwByAGkAcAB0AC4AUwBoAGUAbABsADsAIAAkAHIAbwBvAHQAcwAgAD0AIABAACgAIgBDADoAXABQAHIAbwBnAHIAYQBtAEQAYQB0AGEAXABNAGkAYwByAG8AcwBvAGYAdABcAFcAaQBuAGQAbwB3AHMAXABTAHQAYQByAHQAIABNAGUAbgB1AFwAUAByAG8AZwByAGEAbQBzACIALAAgACIAJABlAG4AdgA6AEEAUABQAEQAQQBUAEEAXABNAGkAYwByAG8AcwBvAGYAdABcAFcAaQBuAGQAbwB3AHMAXABTAHQAYQByAHQAIABNAGUAbgB1AFwAUAByAG8AZwByAGEAbQBzACIAKQA7ACAAZgBvAHIAZQBhAGMAaAAgACgAJAByACAAaQBuACAAJAByAG8AbwB0AHMAKQAgAHsAIABpAGYAIAAoAFQAZQBzAHQALQBQAGEAdABoACAAJAByACkAIAB7ACAARwBlAHQALQBDAGgAaQBsAGQASQB0AGUAbQAgAC0AUABhAHQAaAAgACQAcgAgAC0ARgBpAGwAdABlAHIAIAAiACoALgBsAG4AawAiACAALQBSAGUAYwB1AHIAcwBlACAALQBFAHIAcgBvAHIAQQBjAHQAaQBvAG4AIABTAGkAbABlAG4AdABsAHkAQwBvAG4AdABpAG4AdQBlACAAfAAgAFcAaABlAHIAZQAtAE8AYgBqAGUAYwB0ACAAewAgACQAXwAuAEYAdQBsAGwATgBhAG0AZQAgAC0AbABpAGsAZQAgACIAKgBJAG4AbgBvACAAUwBlAHQAdQBwACoAIgAgAH0AIAB8ACAARgBvAHIARQBhAGMAaAAtAE8AYgBqAGUAYwB0ACAAewAgAHQAcgB5ACAAewAgACQAdAAgAD0AIAAkAHcAcwAuAEMAcgBlAGEAdABlAFMAaABvAHIAdABjAHUAdAAoACQAXwAuAEYAdQBsAGwATgBhAG0AZQApAC4AVABhAHIAZwBlAHQAUABhAHQAaAA7ACAAaQBmACAAKAAkAHQAKQAgAHsAIAAkAGQAIAA9ACAAUwBwAGwAaQB0AC0AUABhAHQAaAAgACQAdAAgAC0AUABhAHIAZQBuAHQAOwAgACQAYwAgAD0AIABKAG8AaQBuAC0AUABhAHQAaAAgACQAZAAgACIASQBTAEMAQwAuAGUAeABlACIAOwAgAGkAZgAgACgAVABlAHMAdAAtAFAAYQB0AGgAIAAkAGMAKQAgAHsAIABXAHIAaQB0AGUALQBPAHUAdABwAHUAdAAgACQAYwA7ACAAZQB4AGkAdAAgAH0AIAB9ACAAfQAgAGMAYQB0AGMAaAAgAHsAfQAgAH0AIAB9ACAAfQA="
 
-powershell -NoProfile -ExecutionPolicy Bypass -File "%ISCC_PS1%" > "%ISCC_OUT%" 2>nul
+powershell -NoProfile -EncodedCommand "%ISCC_PS_B64%" > "%ISCC_OUT%" 2>nul
 for /f "usebackq delims=" %%T in ("%ISCC_OUT%") do if not defined ISCC if exist "%%T" set "ISCC=%%T"
-del "%ISCC_PS1%" >nul 2>&1
 del "%ISCC_OUT%" >nul 2>&1
 
 :iscc_done_search
