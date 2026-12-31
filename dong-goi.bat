@@ -170,22 +170,37 @@ REM mot khoi "( ... )" cua batch (dau ngoac bi tinh la mo/dong khoi).
 set "PF86=%ProgramFiles(x86)%"
 set "PF64=%ProgramFiles%"
 
-set "ISCC="
+REM KHONG "set ISCC=" ve rong o day: neu ban da tu them dong "set ISCC=..." (xem
+REM huong dan loi ben duoi) o phia tren dong nay thi gia tri do phai duoc giu
+REM nguyen, khong bi xoa mat truoc khi kip dung.
 REM Dung wildcard "Inno Setup*" thay vi ghi cung so phien ban (6, 5...) de tu nhan
 REM ra ca cac ban moi hon sau nay (7, 8...) ma khong can sua file nay moi lan nang
 REM cap Inno Setup — day la loi da gap: may da cai Inno Setup 7 nhung script cu chi
 REM tim "Inno Setup 6"/"Inno Setup 5" nen bao khong thay.
 for /d %%D in ("%PF86%\Inno Setup*") do if not defined ISCC if exist "%%~D\ISCC.exe" set "ISCC=%%~D\ISCC.exe"
 for /d %%D in ("%PF64%\Inno Setup*") do if not defined ISCC if exist "%%~D\ISCC.exe" set "ISCC=%%~D\ISCC.exe"
+REM Bản Inno Setup tải từ trang chủ gần đây mặc định cài "chỉ cho tôi" (không cần
+REM quyền admin) vào %LocalAppData%\Programs — không nằm trong Program Files, nên
+REM phải tìm thêm ở đây nữa (đây chính là trường hợp đã gặp lỗi lần trước).
+if not defined ISCC for /d %%D in ("%LocalAppData%\Programs\Inno Setup*") do if not defined ISCC if exist "%%~D\ISCC.exe" set "ISCC=%%~D\ISCC.exe"
 if not defined ISCC (
     where ISCC.exe >nul 2>&1
     if not errorlevel 1 set "ISCC=ISCC.exe"
 )
 
 if not defined ISCC (
-    echo [LOI] Khong tim thay Inno Setup ^(ISCC.exe^).
-    echo       Hay cai Inno Setup tai: https://jrsoftware.org/isdl.php
-    echo       roi chay lai file dong-goi.bat nay.
+    echo [LOI] Khong tim thay Inno Setup ^(ISCC.exe^) o cac vi tri thuong gap.
+    echo       Da tim trong:
+    echo         %PF86%\Inno Setup*
+    echo         %PF64%\Inno Setup*
+    echo         %LocalAppData%\Programs\Inno Setup*
+    echo.
+    echo       Neu ban chac chan da cai Inno Setup, hay tim duong dan that cua
+    echo       ISCC.exe: mo Start Menu, tim shortcut "Inno Setup Compiler", bam
+    echo       chuot phai chon "Open file location" de xem no nam o dau, roi dan
+    echo       dong sau vao dau file dong-goi.bat nay (ngay sau dong "setlocal"):
+    echo         set "ISCC=duong_dan_day_du\ISCC.exe"
+    echo       roi chay lai.
     goto :fail
 )
 echo [OK] Dung Inno Setup: %ISCC%
