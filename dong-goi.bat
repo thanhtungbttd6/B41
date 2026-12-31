@@ -11,8 +11,8 @@ REM  sổ khi lỗi, để bạn đọc được nguyên nhân).
 REM
 REM  Yêu cầu trên máy build (không phải máy khách hàng):
 REM   - Python 3.10-3.12 đã cài, có trong PATH (hoặc dùng Python Launcher "py").
-REM   - Inno Setup 6 đã cài (tải tại https://jrsoftware.org/isdl.php) — chỉ cần
-REM     cho máy BUILD, khách hàng không cần cài gì thêm ngoài file .exe kết quả.
+REM   - Inno Setup đã cài, bản nào cũng được (tải tại https://jrsoftware.org/isdl.php) —
+REM     chỉ cần cho máy BUILD, khách hàng không cần cài gì thêm ngoài file .exe kết quả.
 REM   - Có mạng để tải PyTorch bản CPU (nhẹ) và VC++ Redistributable 1 lần.
 REM ============================================================================
 
@@ -171,9 +171,12 @@ set "PF86=%ProgramFiles(x86)%"
 set "PF64=%ProgramFiles%"
 
 set "ISCC="
-if exist "%PF86%\Inno Setup 6\ISCC.exe" set "ISCC=%PF86%\Inno Setup 6\ISCC.exe"
-if not defined ISCC if exist "%PF64%\Inno Setup 6\ISCC.exe" set "ISCC=%PF64%\Inno Setup 6\ISCC.exe"
-if not defined ISCC if exist "%PF86%\Inno Setup 5\ISCC.exe" set "ISCC=%PF86%\Inno Setup 5\ISCC.exe"
+REM Dung wildcard "Inno Setup*" thay vi ghi cung so phien ban (6, 5...) de tu nhan
+REM ra ca cac ban moi hon sau nay (7, 8...) ma khong can sua file nay moi lan nang
+REM cap Inno Setup — day la loi da gap: may da cai Inno Setup 7 nhung script cu chi
+REM tim "Inno Setup 6"/"Inno Setup 5" nen bao khong thay.
+for /d %%D in ("%PF86%\Inno Setup*") do if not defined ISCC if exist "%%~D\ISCC.exe" set "ISCC=%%~D\ISCC.exe"
+for /d %%D in ("%PF64%\Inno Setup*") do if not defined ISCC if exist "%%~D\ISCC.exe" set "ISCC=%%~D\ISCC.exe"
 if not defined ISCC (
     where ISCC.exe >nul 2>&1
     if not errorlevel 1 set "ISCC=ISCC.exe"
@@ -181,7 +184,7 @@ if not defined ISCC (
 
 if not defined ISCC (
     echo [LOI] Khong tim thay Inno Setup ^(ISCC.exe^).
-    echo       Hay cai Inno Setup 6 tai: https://jrsoftware.org/isdl.php
+    echo       Hay cai Inno Setup tai: https://jrsoftware.org/isdl.php
     echo       roi chay lai file dong-goi.bat nay.
     goto :fail
 )

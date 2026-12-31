@@ -53,8 +53,9 @@ bằng PyInstaller, tải sẵn Visual C++ Redistributable rồi đóng gói b�
 một file `.exe` duy nhất trong thư mục `installers\`.
 
 Yêu cầu trên máy build (không phải máy khách hàng): Python 3.10–3.12 trong PATH, đã cài
-[Inno Setup 6](https://jrsoftware.org/isdl.php), và có mạng (để tải PyTorch + VC++
-Redistributable — chỉ cần 1 lần, các lần sau script tự nhận ra đã có sẵn).
+[Inno Setup](https://jrsoftware.org/isdl.php) (bản nào cũng được, script tự tìm), và có
+mạng (để tải PyTorch + VC++ Redistributable — chỉ cần 1 lần, các lần sau script tự nhận
+ra đã có sẵn).
 
 Để bản cài đặt kèm sẵn model YOLO cho khách hàng (không cần khách tự chép file `.pt`),
 đặt file model vào `assets\models\<tên khớp config.json: yolo_model_name>` trước khi
