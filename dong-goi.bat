@@ -188,6 +188,40 @@ if not defined ISCC (
     if not errorlevel 1 set "ISCC=ISCC.exe"
 )
 
+REM Van chua thay: Inno Setup co the da duoc cai vao mot thu muc tuy chon khac
+REM thuong (nguoi cai tu chon duong dan luc setup). Tu doc shortcut "Inno Setup
+REM Compiler" trong Start Menu de biet chinh xac no tro toi dau, khong bat nguoi
+REM dung phai tu di tim tay. (Day la truong hop da gap: thu muc Start Menu ten
+REM "Inno Setup 7" khong phai la noi ISCC.exe thuc su nam, chi la noi chua
+REM shortcut .lnk tro toi do thoi.)
+if defined ISCC goto :iscc_done_search
+
+set "ISCC_PS1=%TEMP%\dong_goi_find_iscc.ps1"
+set "ISCC_OUT=%TEMP%\dong_goi_iscc_path.txt"
+if exist "%ISCC_PS1%" del "%ISCC_PS1%" >nul 2>&1
+echo $ws = New-Object -ComObject WScript.Shell> "%ISCC_PS1%"
+echo $roots = @("C:\ProgramData\Microsoft\Windows\Start Menu\Programs", "$env:APPDATA\Microsoft\Windows\Start Menu\Programs")>> "%ISCC_PS1%"
+echo foreach ($r in $roots) {>> "%ISCC_PS1%"
+echo     if (Test-Path $r) {>> "%ISCC_PS1%"
+echo         Get-ChildItem -Path $r -Filter "*.lnk" -Recurse -ErrorAction SilentlyContinue ^| Where-Object { $_.FullName -like "*Inno Setup*" } ^| ForEach-Object {>> "%ISCC_PS1%"
+echo             try {>> "%ISCC_PS1%"
+echo                 $target = $ws.CreateShortcut($_.FullName).TargetPath>> "%ISCC_PS1%"
+echo                 if ($target) {>> "%ISCC_PS1%"
+echo                     $dir = Split-Path $target -Parent>> "%ISCC_PS1%"
+echo                     $cand = Join-Path $dir "ISCC.exe">> "%ISCC_PS1%"
+echo                     if (Test-Path $cand) { Write-Output $cand; exit }>> "%ISCC_PS1%"
+echo                 }>> "%ISCC_PS1%"
+echo             } catch {}>> "%ISCC_PS1%"
+echo         }>> "%ISCC_PS1%"
+echo     }>> "%ISCC_PS1%"
+echo }>> "%ISCC_PS1%"
+
+powershell -NoProfile -ExecutionPolicy Bypass -File "%ISCC_PS1%" > "%ISCC_OUT%" 2>nul
+for /f "usebackq delims=" %%T in ("%ISCC_OUT%") do if not defined ISCC if exist "%%T" set "ISCC=%%T"
+del "%ISCC_PS1%" >nul 2>&1
+del "%ISCC_OUT%" >nul 2>&1
+
+:iscc_done_search
 if not defined ISCC (
     echo [LOI] Khong tim thay Inno Setup ^(ISCC.exe^) o cac vi tri thuong gap.
     echo       Da tim trong:
