@@ -1,6 +1,6 @@
 {
     "camera_index": 0,
-    "yolo_model_name": "bia_so_16.pt",
+    "yolo_model_name": "bia_so_16.onnx",
     "yolo_confidence_threshold": 0.45,
     "yolo_imgsz": 320,
     "save_training_images": true,

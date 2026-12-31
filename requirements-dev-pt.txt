@@ -1,0 +1,9 @@
+# Chỉ dùng trên máy PHÁT TRIỂN khi cần làm việc với model .pt (huấn luyện, chuyển sang .onnx).
+# KHÔNG đóng gói vào bản cài đặt cho khách hàng.
+#
+# Cài PyTorch bản CPU trước (nhẹ hơn nhiều so với bản CUDA mặc định trên PyPI):
+#   pip install torch==2.6.0 torchvision==0.21.0 --index-url https://download.pytorch.org/whl/cpu
+# rồi mới:
+#   pip install -r requirements-dev-pt.txt
+ultralytics==8.3.173
+onnx

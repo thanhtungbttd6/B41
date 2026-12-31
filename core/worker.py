@@ -9,7 +9,7 @@ import numpy as np
 from PySide6.QtCore import QObject, Signal, Slot
 
 from config import APP_DATA_DIR
-from module.detection_module import ObjectDetector
+from module.detection_module import SUPPORTED_EXTENSIONS, ObjectDetector
 from utils.branding import save_config
 from utils.processing import check_object_center
 
@@ -70,7 +70,15 @@ class ProcessingWorker(QObject):
         model_filename = self.config.get("yolo_model_name")
         if not model_filename:
             return None
-        return os.path.join(APP_DATA_DIR, model_filename)
+        path = os.path.join(APP_DATA_DIR, model_filename)
+        stem, ext = os.path.splitext(model_filename)
+        if ext.lower() == ".pt":
+            # Config còn ghi tên .pt (bản cũ): nếu đã có bản .onnx cùng tên thì ưu tiên,
+            # vì .onnx chạy được trên bản đóng gói gọn nhẹ (không cần torch).
+            onnx_path = os.path.join(APP_DATA_DIR, stem + ".onnx")
+            if os.path.exists(onnx_path):
+                return onnx_path
+        return path
 
     def _read_imgsz(self) -> int:
         """Đọc "yolo_imgsz" từ config; giá trị sai thì dùng mặc định, lệch thì làm tròn về bội số của 32."""
@@ -109,11 +117,13 @@ class ProcessingWorker(QObject):
         except OSError:
             logger.info(f"Đang khởi tạo detector với model tại: {model_path}")
         self.detector = ObjectDetector(model_path=model_path, imgsz=self.imgsz)
+        if self.detector.model is None:
+            logger.critical(f"Không nạp được model: {self.detector.error}")
 
     @Slot(str)
     def reload_model(self, new_model_path: str):
         """
-        Cập nhật model AI từ một file .pt do người dùng chọn.
+        Cập nhật model AI từ một file .onnx (khuyên dùng) hoặc .pt do người dùng chọn.
         Chạy trên luồng của worker nên không xung đột với việc đang nhận diện ảnh.
 
         Chỉ thay model khi file mới nạp và chạy thử thành công; nếu lỗi thì giữ
@@ -127,9 +137,9 @@ class ProcessingWorker(QObject):
                 return
 
             new_name = os.path.basename(new_model_path)
-            if not new_name.lower().endswith(".pt"):
+            if not new_name.lower().endswith(SUPPORTED_EXTENSIONS):
                 self.model_update_finished.emit(
-                    False, "Chỉ chấp nhận file model có đuôi .pt."
+                    False, "Chỉ chấp nhận file model có đuôi .onnx hoặc .pt."
                 )
                 return
 
@@ -143,11 +153,12 @@ class ProcessingWorker(QObject):
                 self.model_update_finished.emit(
                     False,
                     "File không phải model YOLO hợp lệ hoặc bị hỏng.\n"
+                    f"Chi tiết: {candidate.error}\n"
                     "Model hiện tại vẫn được giữ nguyên.",
                 )
                 return
 
-            names = getattr(candidate.model, "names", None) or {}
+            names = candidate.names or {}
             if not names:
                 self.model_update_finished.emit(
                     False,
@@ -263,8 +274,8 @@ class ProcessingWorker(QObject):
             h = (y2 - y1) / img_h
 
             class_id = 0
-            if self.detector and hasattr(self.detector.model, "names"):
-                for k, v in self.detector.model.names.items():
+            if self.detector and self.detector.names:
+                for k, v in self.detector.names.items():
                     if v == detected_name:
                         class_id = k
                         break

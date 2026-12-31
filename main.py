@@ -5,7 +5,6 @@ import multiprocessing
 import os
 import shutil
 import sys
-import torchvision
 
 from PySide6.QtWidgets import (
     QApplication,
@@ -250,16 +249,20 @@ class ApplicationController(QMainWindow):
 
         model_filename = self.config.get("yolo_model_name")
         if model_filename:
-            dest_model_path = os.path.join(APP_DATA_DIR, model_filename)
-            if not os.path.exists(dest_model_path):
-                source_model_path = resource_path(
-                    os.path.join("assets", "models", model_filename)
-                )
+            # Model đóng kèm bản cài đặt nằm ở assets/models/. Thử đúng tên trong config,
+            # rồi bản .onnx cùng tên (config cũ còn ghi .pt nhưng bản gọn nhẹ chỉ kèm .onnx).
+            stem = os.path.splitext(model_filename)[0]
+            for name in dict.fromkeys([model_filename, stem + ".onnx"]):
+                dest_model_path = os.path.join(APP_DATA_DIR, name)
+                if os.path.exists(dest_model_path):
+                    break
+                source_model_path = resource_path(os.path.join("assets", "models", name))
                 if os.path.exists(source_model_path):
                     try:
                         shutil.copyfile(source_model_path, dest_model_path)
                     except Exception as e:
                         logging.error(f"Lỗi sao chép model: {e}")
+                    break
 
         target_logos = ["logo_left.png", "logo_right.png"]
         for filename in target_logos:

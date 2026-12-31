@@ -1,0 +1,5 @@
+# Batch/Inno Setup cần CRLF: file LF thuần có thể làm cmd báo "cannot find the batch label"
+*.bat text eol=crlf
+*.iss text eol=crlf
+*.spec text eol=lf
+*.sh text eol=lf

@@ -51,7 +51,7 @@ BURST_MIN, BURST_MAX = 2, 7
 
 
 class SettingsDialog(QDialog):
-    # Đường dẫn file model .pt mới người dùng vừa chọn
+    # Đường dẫn file model (.onnx hoặc .pt) mới người dùng vừa chọn
     model_update_requested = Signal(str)
 
     def __init__(self, config: dict, parent=None):
@@ -187,7 +187,7 @@ class SettingsDialog(QDialog):
         self.model_name_label = QLabel()
         self.model_name_label.setWordWrap(True)
         model_layout.addWidget(self.model_name_label)
-        self.model_button = QPushButton("Chọn file model AI mới (.pt)...")
+        self.model_button = QPushButton("Chọn file model AI mới (.onnx)...")
         self.model_button.setCursor(Qt.PointingHandCursor)
         self.model_button.clicked.connect(self._choose_model)
         model_layout.addWidget(self.model_button)
@@ -495,7 +495,7 @@ class SettingsDialog(QDialog):
     # ------------------------------------------------------------------
     def _choose_model(self):
         path, _ = QFileDialog.getOpenFileName(
-            self, "Chọn file model AI mới (.pt)", "", "Model YOLO (*.pt)"
+            self, "Chọn file model AI mới", "", "Model YOLO (*.onnx *.pt)"
         )
         if not path:
             return
@@ -528,7 +528,7 @@ class SettingsDialog(QDialog):
             self._refresh_model_info()  # tên/ngày model có thể vừa thay đổi
         self.model_button.setEnabled(not busy)
         self.model_button.setText(
-            "ĐANG CẬP NHẬT..." if busy else "Chọn file model AI mới (.pt)..."
+            "ĐANG CẬP NHẬT..." if busy else "Chọn file model AI mới (.onnx)..."
         )
         for button in (self.save_button, self.cancel_button, self.restore_button):
             button.setEnabled(not busy)
