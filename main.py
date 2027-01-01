@@ -25,7 +25,7 @@ logging.basicConfig(
     stream=sys.stdout,
 )
 
-from PySide6.QtCore import QThread
+from PySide6.QtCore import QThread, Signal
 from PySide6.QtGui import QColor, QFont, QIcon, QPalette
 
 from config import APP_DATA_DIR
@@ -158,6 +158,8 @@ def check_or_request_license() -> bool:
 
 
 class ApplicationController(QMainWindow):
+    reload_recognition_requested = Signal()
+
     def __init__(self):
         super().__init__()
         self.config = self._load_config()
@@ -173,6 +175,9 @@ class ApplicationController(QMainWindow):
 
         self.processing_thread = QThread()
         self.processing_worker = ProcessingWorker(self.config)
+        self.reload_recognition_requested.connect(
+            self.processing_worker.reload_recognition_module
+        )
         self.bt_trigger = BluetoothTrigger()
 
         self.processing_thread.setObjectName("ProcessingThread")
@@ -281,6 +286,15 @@ class ApplicationController(QMainWindow):
         accepted = dialog.exec() == QDialog.Accepted
         if accepted:
             self._save_branding(dialog.get_branding())
+            if dialog.recognition_changed():
+                # Signal được chuyển tới thread xử lý; tránh nạp module giữa một lượt chấm ảnh.
+                self.reload_recognition_requested.emit()
+                QMessageBox.information(
+                    self,
+                    "Cập nhật nhận diện",
+                    "Đã cập nhật lựa chọn module nhận diện. "
+                    "Module sẽ được nạp lại an toàn trong luồng xử lý.",
+                )
 
     def _save_branding(self, branding: dict):
         """Lưu cấu hình giao diện vào config.json và áp dụng ngay lên menu chính."""

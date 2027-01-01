@@ -21,6 +21,12 @@ from PySide6.QtWidgets import (
 
 from config import APP_DATA_DIR
 from gui.ui.theme import COLORS
+from utils.recognition_manager import (
+    install_recognition_file,
+    recognition_status,
+    reset_recognition_file,
+    validate_recognition_file,
+)
 from utils.branding import (
     DEFAULT_BRANDING,
     clamp_opacity,
@@ -50,6 +56,9 @@ class SettingsDialog(QDialog):
         self._original = dict(self._branding)  # để dọn ảnh tùy chỉnh cũ khi lưu
         self._pending = {}  # khóa ảnh -> đường dẫn ảnh mới chọn ("" = xóa ảnh)
         self._result = None
+        self._pending_recognition_path = None
+        self._reset_recognition = False
+        self._recognition_changed = False
 
         self.setWindowTitle("Cài đặt")
         self.setModal(True)
@@ -146,6 +155,40 @@ class SettingsDialog(QDialog):
             self.text_edits[key] = edit
             info_layout.addWidget(edit)
         left.addWidget(info_box)
+
+        # ----- Cập nhật module nhận diện -----
+        recognition_box = QGroupBox("CẬP NHẬT NHẬN DIỆN BIA")
+        recognition_layout = QVBoxLayout(recognition_box)
+        recognition_layout.setSpacing(7)
+        self.recognition_status_label = QLabel()
+        self.recognition_status_label.setWordWrap(True)
+        self.recognition_status_label.setObjectName("hint")
+        recognition_layout.addWidget(self.recognition_status_label)
+
+        recognition_buttons = QHBoxLayout()
+        self.choose_recognition_button = QPushButton("Chọn file red_target.py...")
+        self.choose_recognition_button.setObjectName("secondary")
+        self.choose_recognition_button.setCursor(Qt.PointingHandCursor)
+        self.choose_recognition_button.clicked.connect(self._choose_recognition_file)
+        recognition_buttons.addWidget(self.choose_recognition_button, 1)
+
+        self.reset_recognition_button = QPushButton("Dùng bản mặc định")
+        self.reset_recognition_button.setObjectName("danger")
+        self.reset_recognition_button.setCursor(Qt.PointingHandCursor)
+        self.reset_recognition_button.clicked.connect(self._reset_recognition_module)
+        recognition_buttons.addWidget(self.reset_recognition_button)
+        recognition_layout.addLayout(recognition_buttons)
+
+        recognition_hint = QLabel(
+            "Chỉ chọn file cập nhật do nhà phát triển cung cấp. "
+            "Module mới được kiểm tra trước khi cài; bản cũ được sao lưu. "
+            "Module được áp dụng cho các lượt chụp tiếp theo; không cần cài lại phần mềm."
+        )
+        recognition_hint.setObjectName("hint")
+        recognition_hint.setWordWrap(True)
+        recognition_layout.addWidget(recognition_hint)
+        left.addWidget(recognition_box)
+        self._refresh_recognition_status()
 
         left.addStretch(1)
 
@@ -322,6 +365,69 @@ class SettingsDialog(QDialog):
                 logger.warning(f"Không xóa được ảnh cũ {old_path}: {e}")
 
     # ------------------------------------------------------------------
+    # CẬP NHẬT MODULE NHẬN DIỆN
+    # ------------------------------------------------------------------
+    def _refresh_recognition_status(self):
+        if self._pending_recognition_path:
+            name = os.path.basename(self._pending_recognition_path)
+            self.recognition_status_label.setText(f"Đang chờ cài đặt: {name}")
+            return
+        if self._reset_recognition:
+            self.recognition_status_label.setText(
+                "Đang chọn khôi phục module nhận diện mặc định."
+            )
+            return
+        status, detail = recognition_status()
+        if status == "custom":
+            self.recognition_status_label.setText(f"Đang dùng: {detail}")
+        elif status == "error":
+            self.recognition_status_label.setText(
+                f"Module tùy chỉnh có lỗi; phần mềm sẽ dùng bản mặc định. {detail}"
+            )
+        else:
+            self.recognition_status_label.setText(detail)
+
+    def _choose_recognition_file(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Chọn module nhận diện mới",
+            "",
+            "Module Python (*.py)",
+        )
+        if not path:
+            return
+        ok, message = validate_recognition_file(path)
+        if not ok:
+            QMessageBox.warning(self, "Module không hợp lệ", message)
+            return
+        self._pending_recognition_path = path
+        self._reset_recognition = False
+        self._refresh_recognition_status()
+        QMessageBox.information(
+            self,
+            "Kiểm tra thành công",
+            "File có cấu trúc tương thích. Nhấn Lưu để cài module. "
+            "Module sẽ được áp dụng cho các lượt chụp tiếp theo, không cần cài lại phần mềm.",
+        )
+
+    def _reset_recognition_module(self):
+        answer = QMessageBox.question(
+            self,
+            "Khôi phục nhận diện mặc định",
+            "Bỏ module nhận diện tùy chỉnh và quay về bản tích hợp trong phần mềm?",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        if answer != QMessageBox.Yes:
+            return
+        self._pending_recognition_path = None
+        self._reset_recognition = True
+        self._refresh_recognition_status()
+
+    def recognition_changed(self) -> bool:
+        return self._recognition_changed
+
+    # ------------------------------------------------------------------
     # MẶC ĐỊNH / LƯU
     # ------------------------------------------------------------------
     def _restore_defaults(self):
@@ -357,6 +463,22 @@ class SettingsDialog(QDialog):
         except Exception as e:
             logger.error(f"Lỗi lưu cài đặt giao diện: {e}", exc_info=True)
             QMessageBox.warning(self, "Cài đặt", f"Không thể lưu hình ảnh: {e}")
+            return
+
+        try:
+            if self._pending_recognition_path:
+                install_recognition_file(self._pending_recognition_path)
+                self._recognition_changed = True
+            elif self._reset_recognition:
+                reset_recognition_file()
+                self._recognition_changed = True
+        except Exception as e:
+            logger.error("Không thể cập nhật module nhận diện: %s", e, exc_info=True)
+            QMessageBox.warning(
+                self,
+                "Cập nhật nhận diện",
+                f"Không thể cài module nhận diện. Module hiện tại được giữ nguyên.\\n{e}",
+            )
             return
 
         self._result = result
