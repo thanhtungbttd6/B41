@@ -42,8 +42,6 @@ DEFAULT_PARAMS = {
     # Mặt bia trắng: độ lệch màu Lab tối đa so với màu giấy bia, và dự phòng khi không tách được
     "board_color_delta": 30,
     "board_fallback_margin": 0.35,
-    # Tỷ lệ cạnh dài/cạnh ngắn của giấy; mặc định gần A4.
-    "board_aspect_ratio": 1.414,
     # Ngưỡng hình học tương đối, không phụ thuộc độ phân giải.
     "bar_min_width_ratio": 0.25,
     "bar_min_aspect": 3.5,
@@ -425,302 +423,181 @@ def _triangle_outline_geometry(triangle_mask: np.ndarray, axis: np.ndarray,
 
 
 
-def _line_intersection(seg_a: dict, seg_b: dict):
-    p = np.asarray(seg_a["p1"], dtype=np.float64)
-    r = np.asarray(seg_a["p2"], dtype=np.float64) - p
-    q = np.asarray(seg_b["p1"], dtype=np.float64)
-    s = np.asarray(seg_b["p2"], dtype=np.float64) - q
-    cross = lambda a, b: float(a[0] * b[1] - a[1] * b[0])
-    den = cross(r, s)
-    if abs(den) < 1e-6:
-        return None
-    t = cross(q - p, s) / den
-    return p + t * r
 
+def _find_fragmented_bar_target(img_bgr: np.ndarray, p: dict):
+    """Fallback bổ sung cho bia tròn khi vòng tròn nối liền với thanh ngang.
 
-def _hough_segments(mask: np.ndarray, center: np.ndarray, radius: float):
-    """Tìm các đoạn thẳng trong vùng tròn; ngưỡng tự co giãn theo bán kính."""
-    h, w = mask.shape[:2]
-    cx, cy = map(float, center)
-    pad = int(round(1.18 * radius))
-    x0, y0 = max(0, int(cx) - pad), max(0, int(cy) - pad)
-    x1, y1 = min(w, int(cx) + pad + 1), min(h, int(cy) + pad + 1)
-    crop = mask[y0:y1, x0:x1]
-    yy, xx = np.mgrid[y0:y1, x0:x1]
-    circle_roi = ((xx - cx) ** 2 + (yy - cy) ** 2) <= (0.94 * radius) ** 2
-    local = ((crop > 0) & circle_roi).astype(np.uint8) * 255
-    edges = cv2.Canny(local, 35, 110)
-    min_len = max(8, int(round(0.24 * radius)))
-    lines = cv2.HoughLinesP(
-        edges, 1, np.pi / 180.0,
-        threshold=max(12, int(round(0.16 * radius))),
-        minLineLength=min_len,
-        maxLineGap=max(3, int(round(0.09 * radius))),
-    )
-    segments = []
-    if lines is None:
-        return segments
-    for raw in lines[:, 0]:
-        x_a, y_a, x_b, y_b = map(float, raw)
-        x_a += x0
-        x_b += x0
-        y_a += y0
-        y_b += y0
-        dx, dy = x_b - x_a, y_b - y_a
-        length = math.hypot(dx, dy)
-        if length < min_len:
-            continue
-        ux, uy = dx / length, dy / length
-        if ux < 0:
-            ux, uy = -ux, -uy
-        nx, ny = -uy, ux
-        offset = (cx - x_a) * nx + (cy - y_a) * ny
-        segments.append({
-            "p1": (x_a, y_a), "p2": (x_b, y_b),
-            "u": (ux, uy), "n": (nx, ny),
-            "offset": float(offset), "length": float(length),
-            "angle": float(math.atan2(uy, ux)),
-        })
-    return segments
-
-
-def _find_circular_target(img_bgr: np.ndarray, p: dict):
-    """Nhận diện mẫu bia tròn: vòng tròn + thanh ngang + tam giác chóp hướng xuống.
-
-    Ảnh có thể xoay trong camera. Tâm được lấy từ giao điểm hai cạnh tam giác;
-    ellipse của vòng tròn chỉ dùng làm mốc hình học/kiểm tra, không thay tâm tam giác.
+    Giữ nguyên bộ nhận diện chính. Fallback dùng phép mở hình thái theo phương
+    ngang để tách thanh khỏi vòng tròn, sau đó xác nhận mảng tam giác ở một
+    trong hai phía của thanh. Tâm được neo tại giữa thanh và mép thanh hướng
+    về tam giác, tránh lấy tâm vòng tròn hoặc tâm vùng đỏ tổng thể.
     """
     h_img, w_img = img_bgr.shape[:2]
     hsv = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2HSV)
     hh, ss, vv = cv2.split(hsv)
-    sat_floor = max(18, min(int(p.get("sat_min", 28)), 45))
-    val_floor = max(28, min(int(p.get("val_min", 45)), 50))
-    red_hue = ((hh <= 18) | (hh >= 145)) & (ss >= sat_floor) & (vv >= val_floor)
 
-    lab = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2LAB)
-    aa, bb = lab[:, :, 1], lab[:, :, 2]
-    red_lab = (aa >= 138) & (bb >= 120) & (vv >= max(35, val_floor - 5))
-    mask = (red_hue | red_lab).astype(np.uint8) * 255
-    close_size = max(3, min(9, int(round(min(h_img, w_img) * 0.002))))
-    if close_size % 2 == 0:
-        close_size += 1
-    mask = cv2.morphologyEx(
-        mask, cv2.MORPH_CLOSE,
-        cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (close_size, close_size)),
-        iterations=1,
-    )
+    # Ngưỡng mềm cho mực đỏ nâu/đỏ nhạt trong ánh sáng yếu. Điều kiện hue
+    # vẫn bắt buộc để tránh gom nền xanh/xám vào vùng đỏ.
+    red = (((hh <= 24) | (hh >= 165)) & (ss >= 14) & (vv >= 28)).astype(np.uint8) * 255
+    red = cv2.morphologyEx(red, cv2.MORPH_CLOSE,
+                           cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)))
 
-    n_labels, labels, stats, _ = cv2.connectedComponentsWithStats(mask, 8)
-    candidates = []
-    min_dim = min(h_img, w_img)
-    for idx in range(1, n_labels):
-        x, y, bw, bh, area = map(int, stats[idx])
-        if area < max(70, 0.00012 * h_img * w_img):
-            continue
-        ratio = bw / max(float(bh), 1.0)
-        if not 0.48 <= ratio <= 1.85:
-            continue
-        if min(bw, bh) < max(20, 0.022 * min_dim):
-            continue
-        component = (labels == idx).astype(np.uint8) * 255
-        contours, _ = cv2.findContours(component, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
-        if not contours:
-            continue
-        contour = max(contours, key=cv2.contourArea)
-        if len(contour) < 5:
-            continue
-        contour_area = float(cv2.contourArea(contour))
-        perimeter = float(cv2.arcLength(contour, True))
-        if contour_area < 80 or perimeter < 1:
-            continue
-        circularity = 4.0 * math.pi * contour_area / max(perimeter * perimeter, 1.0)
-        fill_ratio = area / max(contour_area, 1.0)
-        if circularity < 0.035 or not 0.08 <= fill_ratio <= 1.30:
-            continue
-        (cx, cy), (axis_a, axis_b), _ = cv2.fitEllipse(contour)
-        major, minor = max(axis_a, axis_b), min(axis_a, axis_b)
-        ellipse_ratio = minor / max(major, 1.0)
-        # Cho phép ellipse khá dẹt do góc nhìn xiên.
-        if ellipse_ratio < 0.48:
-            continue
-        radius = (major + minor) * 0.25
-        if radius < 10:
-            continue
-        score = 0.55 * circularity + 0.45 * ellipse_ratio
-        candidates.append((score, component, contour, np.array([cx, cy], np.float32),
-                           float(radius), (x, y, bw, bh), int(area)))
-    if not candidates:
+    # Thử nhiều chiều dài kernel vì zoom/khoảng cách làm kích thước bia đổi.
+    line_candidates = []
+    base = max(15, int(round(min(h_img, w_img) * 0.075)))
+    for factor in (1.0, 1.35, 1.7):
+        kx = max(11, int(round(base * factor)))
+        if kx % 2 == 0:
+            kx += 1
+        kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (kx, 3))
+        opened = cv2.morphologyEx(red, cv2.MORPH_OPEN, kernel)
+        # Ghép các đoạn thanh bị mất pixel, nhưng không nối theo chiều dọc.
+        close_w = max(5, int(round(kx * 0.45)))
+        if close_w % 2 == 0:
+            close_w += 1
+        opened = cv2.morphologyEx(
+            opened, cv2.MORPH_CLOSE,
+            cv2.getStructuringElement(cv2.MORPH_RECT, (close_w, 3)))
+        n, labels, stats, centers = cv2.connectedComponentsWithStats(opened, 8)
+        for i in range(1, n):
+            x, y, bw, bh, area = map(int, stats[i])
+            if bw < max(24, int(w_img * 0.12)) or bh < 2:
+                continue
+            aspect = bw / max(float(bh), 1.0)
+            if aspect < 5.0 or bh > 0.18 * bw:
+                continue
+            if area < max(12, 0.18 * bw * bh):
+                continue
+            line_candidates.append((bw * min(aspect, 20.0), labels == i, (x, y, bw, bh)))
+
+    if not line_candidates:
         return None
 
-    candidates.sort(key=lambda item: item[4], reverse=True)
-    for shape_score, component, contour, circle_center, radius, bbox, area in candidates[:20]:
-        segments = _hough_segments(component, circle_center, radius)
-        if not segments:
+    # Dùng ứng viên thanh dài, mảnh nhất; vòng tròn thường không vượt qua
+    # điều kiện aspect ratio sau phép mở ngang.
+    for _, line_component, bbox in sorted(line_candidates, key=lambda z: z[0], reverse=True):
+        ys, xs = np.nonzero(line_component)
+        if len(xs) < 10:
+            continue
+        pts = np.column_stack((xs, ys)).astype(np.float32)
+        mean = pts.mean(axis=0)
+        cov = np.cov((pts - mean).T)
+        vals, vecs = np.linalg.eigh(cov)
+        axis = vecs[:, int(np.argmax(vals))].astype(np.float32)
+        axis /= max(float(np.linalg.norm(axis)), 1e-6)
+        if axis[0] < 0:
+            axis = -axis
+        normal = np.array([-axis[1], axis[0]], dtype=np.float32)
+        u_line = (pts - mean) @ axis
+        v_line = (pts - mean) @ normal
+        length = float(np.percentile(u_line, 98) - np.percentile(u_line, 2))
+        thickness = float(np.percentile(v_line, 98) - np.percentile(v_line, 2) + 1.0)
+        if length < max(25.0, 0.12 * w_img) or thickness < 2.0:
+            continue
+        if not (0.08 * h_img <= float(mean[1]) <= 0.90 * h_img):
             continue
 
-        # Tìm hai cạnh dài, gần song song của thanh đỏ.
-        bar_pairs = []
-        for i, first in enumerate(segments):
-            for second in segments[i + 1:]:
-                angle_delta = abs((first["angle"] - second["angle"] + math.pi / 2) % math.pi - math.pi / 2)
-                if angle_delta > math.radians(14):
-                    continue
-                separation = abs(first["offset"] - second["offset"])
-                middle_offset = (first["offset"] + second["offset"]) * 0.5
-                if not 0.035 * radius <= separation <= 0.55 * radius:
-                    continue
-                if abs(middle_offset) > 0.38 * radius:
-                    continue
-                score = (
-                    (first["length"] + second["length"]) / max(radius, 1.0)
-                    - 2.0 * abs(middle_offset) / max(radius, 1.0)
-                    - angle_delta
-                )
-                bar_pairs.append((score, first, second, separation, middle_offset))
-        if bar_pairs:
-            bar_pairs.sort(key=lambda item: item[0], reverse=True)
-            _, bar_a, bar_b, thickness, middle_offset = bar_pairs[0]
-        else:
-            # Ảnh mờ có thể chỉ còn một cạnh thanh; dùng ước lượng bảo thủ.
-            usable = [s for s in segments if s["length"] >= 0.48 * radius
-                      and abs(s["offset"]) <= 0.28 * radius]
-            if not usable:
-                continue
-            bar_a = max(usable, key=lambda s: s["length"])
-            bar_b = bar_a
-            thickness = max(4.0, 0.12 * radius)
-            middle_offset = bar_a["offset"]
-
-        axis = np.asarray(bar_a["u"], dtype=np.float32)
-        if float(np.dot(axis, np.asarray(bar_b["u"], dtype=np.float32))) < 0.95:
-            axis = np.asarray(bar_a["u"], dtype=np.float32)
-        axis /= max(float(np.linalg.norm(axis)), 1e-6)
-        normal = np.array([-axis[1], axis[0]], dtype=np.float32)
-        line_origin = circle_center - normal * float(middle_offset)
-
-        # Tìm hai cạnh xiên của tam giác; giao điểm phải nằm sát mép thanh.
-        side_candidates = []
-        for i, first in enumerate(segments):
-            for second in segments[i + 1:]:
-                angle_delta = abs((first["angle"] - second["angle"] + math.pi / 2) % math.pi - math.pi / 2)
-                if not math.radians(28) <= angle_delta <= math.radians(145):
-                    continue
-                if min(first["length"], second["length"]) < 0.22 * radius:
-                    continue
-                # Bỏ hai cạnh gần song song với thanh.
-                da = abs((first["angle"] - bar_a["angle"] + math.pi / 2) % math.pi - math.pi / 2)
-                db = abs((second["angle"] - bar_a["angle"] + math.pi / 2) % math.pi - math.pi / 2)
-                if da < math.radians(18) or db < math.radians(18):
-                    continue
-                apex = _line_intersection(first, second)
-                if apex is None:
-                    continue
-                center_dist = float(np.linalg.norm(apex - circle_center))
-                line_dist = abs(float(np.dot(apex - line_origin, normal)))
-                if center_dist > 0.55 * radius:
-                    continue
-                if line_dist > 1.25 * thickness:
-                    continue
-                # Ưu tiên giao điểm gần tâm vòng tròn và ở sát cạnh thanh.
-                score = center_dist / max(radius, 1.0) + line_dist / max(thickness, 1.0)
-                score -= 0.12 * min(first["length"], second["length"]) / max(radius, 1.0)
-                side_candidates.append((score, apex, first, second))
-        if side_candidates:
-            side_candidates.sort(key=lambda item: item[0])
-            _, apex, side_a, side_b = side_candidates[0]
-            apex = apex.astype(np.float32)
-        else:
-            # Dự phòng khi chóp bị nhòe: xác định phía có vùng tam giác đỏ,
-            # sau đó đặt tâm ở mép tương ứng của thanh thay vì tâm đường tròn.
-            ys, xs = np.nonzero(component)
-            pts = np.column_stack((xs, ys)).astype(np.float32)
-            rel = pts - circle_center.reshape(1, 2)
+        # Xác nhận tam giác ở một trong hai phía của thanh. Chỉ xét vùng
+        # giữa thanh, tránh viền tròn ở hai đầu và các vật thể ngoài bia.
+        best = None
+        for down in (normal, -normal):
+            rel = np.stack(np.meshgrid(np.arange(w_img), np.arange(h_img)), axis=-1).astype(np.float32) - mean
             u = rel @ axis
-            v = rel @ normal + float(middle_offset)
-            radial = np.sqrt(u * u + v * v)
-            valid = (radial < 0.78 * radius) & (np.abs(u) < 0.65 * radius)
-            positive = int(np.count_nonzero(valid & (v > 0.75 * thickness)))
-            negative = int(np.count_nonzero(valid & (v < -0.75 * thickness)))
-            if max(positive, negative) < max(8, int(0.012 * radius * radius)):
-                continue
-            triangle_side = 1.0 if positive > negative else -1.0
-            apex = (line_origin + normal * triangle_side * thickness * 0.5).astype(np.float32)
-            side_a = side_b = None
+            v = rel @ down
+            edge = float(np.percentile((pts - mean) @ down, 98))
+            roi = (np.abs(u) <= 0.23 * length) & (v >= edge + 0.015 * length) & (v <= edge + 0.34 * length)
+            local = ((red > 0) & roi).astype(np.uint8) * 255
+            # Nối các khe mực nhỏ bên trong tam giác; kernel tỷ lệ theo bia.
+            kk = max(3, min(9, int(round(length * 0.018))))
+            if kk % 2 == 0:
+                kk += 1
+            local = cv2.morphologyEx(local, cv2.MORPH_CLOSE,
+                                     cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kk, kk)))
+            n2, lab2, st2, cen2 = cv2.connectedComponentsWithStats(local, 8)
+            for j in range(1, n2):
+                tx, ty, tw, th, area = map(int, st2[j])
+                if area < max(10, 0.00012 * length * length):
+                    continue
+                if tw < 0.035 * length or th < 0.025 * length:
+                    continue
+                if tw > 0.48 * length or th > 0.34 * length:
+                    continue
+                fill = area / max(float(tw * th), 1.0)
+                if fill < 0.18:
+                    continue
+                # Xác nhận hình tam giác: càng xa thanh, bề rộng vùng đỏ
+                # phải tăng dần. Điều này loại các đốm đỏ/viền giấy ở nền.
+                tri_ys, tri_xs = np.nonzero(lab2 == j)
+                tri_pts_check = np.column_stack((tri_xs, tri_ys)).astype(np.float32)
+                rel_check = tri_pts_check - mean
+                vv_check = rel_check @ down
+                uu_check = rel_check @ axis
+                edges = np.linspace(edge + 0.025 * length, edge + 0.30 * length, 7)
+                widths, levels = [], []
+                for lo, hi in zip(edges[:-1], edges[1:]):
+                    sel = (vv_check >= lo) & (vv_check < hi)
+                    if np.count_nonzero(sel) >= 3:
+                        widths.append(float(np.percentile(uu_check[sel], 90) - np.percentile(uu_check[sel], 10)))
+                        levels.append((lo + hi) * 0.5)
+                if len(widths) < 4:
+                    continue
+                corr = float(np.corrcoef(np.asarray(levels), np.asarray(widths))[0, 1])
+                if not np.isfinite(corr) or corr < 0.45:
+                    continue
+                if widths[-1] < max(3.0, widths[0] * 1.35):
+                    continue
+                tc = cen2[j].astype(np.float32)
+                du = float(np.dot(tc - mean, axis))
+                dv = float(np.dot(tc - mean, down))
+                if abs(du) > 0.13 * length:
+                    continue
+                # Tam giác phải mở rộng ra xa thanh: tâm khối nằm cách thanh
+                # một khoảng vừa phải, không phải đốm đỏ sát mép.
+                if not (edge + 0.035 * length <= dv <= edge + 0.28 * length):
+                    continue
+                score = (area / max(length * length, 1.0)) + fill * 0.08 - abs(du) / length
+                if best is None or score > best[0]:
+                    best = (score, down.copy(), (lab2 == j).astype(np.uint8) * 255, edge, thickness, length)
 
-        # Xác định phía tam giác để giữ hướng hiển thị và metadata tương thích.
-        rel_apex = apex - line_origin
-        triangle_side = 1.0 if float(np.dot(rel_apex, normal)) >= 0 else -1.0
-        down = (normal * triangle_side).astype(np.float32)
-
-        triangle_outline = None
-        if side_a is not None and side_b is not None:
-            endpoints = []
-            for seg in (side_a, side_b):
-                p1 = np.asarray(seg["p1"], dtype=np.float32)
-                p2 = np.asarray(seg["p2"], dtype=np.float32)
-                endpoint = p1 if np.linalg.norm(p1 - apex) > np.linalg.norm(p2 - apex) else p2
-                radial = endpoint - circle_center
-                norm = float(np.linalg.norm(radial))
-                if norm > 1:
-                    endpoints.append(circle_center + radial / norm * (0.88 * radius))
-            if len(endpoints) == 2:
-                triangle_outline = np.round(np.vstack([apex, endpoints[0], endpoints[1]])).astype(np.int32)
-
-        if triangle_outline is None:
-            # Ước lượng đường bao để hiển thị khi cạnh tam giác bị mờ.
-            triangle_outline = np.round(np.vstack([
-                apex,
-                line_origin + axis * (0.48 * radius) + down * (0.70 * radius),
-                line_origin - axis * (0.48 * radius) + down * (0.70 * radius),
-            ])).astype(np.int32)
-
-        ys, xs = np.nonzero(component)
-        tri_bbox = (
-            int(xs.min()), int(ys.min()),
-            int(xs.max() - xs.min() + 1), int(ys.max() - ys.min() + 1)
-        )
-        bar_length = float(1.55 * radius)
+        if best is None:
+            continue
+        _, down, tri_mask, edge, thickness, length = best
+        # Tâm hình học là điểm giữa của mép thanh tiếp giáp tam giác.
+        center = (mean + down * edge).astype(np.float32)
+        tri_y, tri_x = np.nonzero(tri_mask)
+        tri_bbox = (int(tri_x.min()), int(tri_y.min()),
+                    int(tri_x.max() - tri_x.min() + 1), int(tri_y.max() - tri_y.min() + 1))
+        bar_bbox = tuple(map(int, bbox))
+        group_mask = cv2.bitwise_or((line_component.astype(np.uint8) * 255), tri_mask) > 0
+        outline = _triangle_outline_geometry(tri_mask, axis, down, center)
+        quality = float(min(1.0, 0.45 + 0.30 * np.count_nonzero(tri_mask) / max(tri_bbox[2] * tri_bbox[3], 1)
+                            + 0.25 * min(1.0, thickness / max(0.06 * length, 1.0))))
         return {
-            "center": apex.astype(np.float32),
-            "thickness": float(max(3.0, thickness)),
-            "bar_length": bar_length,
-            "tail_height": float(0.65 * radius),
-            "tail_base": float(0.75 * radius),
-            "down": down,
-            "axis": axis,
-            "quality": float(min(1.0, max(0.25, shape_score))),
-            "r2": 0.0,
-            "group_mask": component > 0,
-            "area": int(area),
-            "bar_bbox": bbox,
-            "triangle_bbox": tri_bbox,
-            "triangle_outline": triangle_outline,
-            "apex": (float(apex[0]), float(apex[1])),
-            "target_type": "circular_triangle",
-            "circle_center": (float(circle_center[0]), float(circle_center[1])),
-            "circle_radius": float(radius),
+            "center": center, "thickness": max(thickness, 2.5),
+            "bar_length": length,
+            "tail_height": float(max(1.0, np.percentile((np.column_stack((tri_x, tri_y)).astype(np.float32) - center) @ down, 98))),
+            "tail_base": float(tri_bbox[2]), "down": down.astype(np.float32),
+            "axis": axis.astype(np.float32), "quality": quality, "r2": 0.0,
+            "group_mask": group_mask, "area": int(np.count_nonzero(group_mask)),
+            "bar_bbox": bar_bbox, "triangle_bbox": tri_bbox,
+            "triangle_outline": outline,
+            "apex": (float(center[0]), float(center[1])),
+            "detector": "horizontal_opening_fallback",
         }
     return None
 
-
 def find_red_target(img_bgr: np.ndarray, params: dict | None = None):
-    """Nhận diện bia cũ (thanh + tam giác) hoặc bia tròn mới."""
+    """Nhận diện thanh ngang và tam giác riêng biệt; tâm là đỉnh tam giác."""
     if img_bgr is None or img_bgr.size == 0:
         return None
     p = merge_params(params)
-
-    # Ưu tiên nhánh bia tròn mới; nếu không đạt đủ cấu trúc hình học thì
-    # tiếp tục dùng nguyên thuật toán bia cũ bên dưới.
-    circular_target = _find_circular_target(img_bgr, p)
-    if circular_target is not None:
-        return circular_target
     mask = red_mask(img_bgr, p)
     components = _component_records(mask, min_area=25)
 
     bar = _find_bar(components, img_bgr.shape, p)
     if bar is None:
-        logger.debug("Không tìm thấy thành phần thanh ngang.")
-        return None
+        logger.debug("V8 không tìm thấy thanh ngang liền; thử ghép các đoạn thanh bị đứt.")
+        return _find_fragmented_bar_target(img_bgr, p)
 
     bx, by, bw, bh = bar["bbox"]
     bar_points_y, bar_points_x = np.nonzero(bar["mask"])
@@ -734,8 +611,8 @@ def find_red_target(img_bgr: np.ndarray, params: dict | None = None):
     tri_pos = _find_triangle(components, bar, axis, normal, p)
     tri_neg = _find_triangle(components, bar, axis, -normal, p)
     if tri_pos is None and tri_neg is None:
-        logger.debug("Tìm thấy thanh ngang nhưng không tìm thấy tam giác tương ứng.")
-        return None
+        logger.debug("V8 không tìm thấy tam giác; thử nhận diện cấu trúc thanh bị phân mảnh.")
+        return _find_fragmented_bar_target(img_bgr, p)
     if tri_pos is not None and tri_neg is not None:
         tri = tri_pos if tri_pos["area"] >= tri_neg["area"] else tri_neg
         down = normal if tri is tri_pos else -normal
@@ -819,139 +696,6 @@ def find_red_target(img_bgr: np.ndarray, params: dict | None = None):
 # ----------------------------------------------------------------------
 # 3. MẶT BIA TRẮNG
 # ----------------------------------------------------------------------
-
-def _find_rect_board_by_lines(img_bgr: np.ndarray, target: dict, params: dict):
-    """Ước lượng biên tờ giấy bằng các cạnh dài, kể cả khi một cạnh bị che/khuất.
-
-    Ưu tiên hai cạnh dài song song; dùng cạnh ngắn còn thấy để định vị một bên,
-    cạnh đối diện được suy ra theo tỷ lệ giấy cấu hình.
-    """
-    h, w = img_bgr.shape[:2]
-    min_dim = float(min(h, w))
-    center = np.asarray(target["center"], dtype=np.float32)
-
-    gray = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY)
-    gray = cv2.GaussianBlur(gray, (5, 5), 1.1)
-    edges = cv2.Canny(gray, 35, 115)
-    raw = cv2.HoughLinesP(
-        edges, 1, np.pi / 180.0,
-        threshold=max(45, int(0.045 * min_dim)),
-        minLineLength=max(100, int(0.16 * min_dim)),
-        maxLineGap=max(25, int(0.045 * min_dim)),
-    )
-    if raw is None:
-        return None
-
-    segments = []
-    for line in raw[:, 0]:
-        x1, y1, x2, y2 = map(float, line)
-        dx, dy = x2 - x1, y2 - y1
-        length = math.hypot(dx, dy)
-        if length < 0.15 * min_dim:
-            continue
-        u = np.array([dx, dy], dtype=np.float32) / length
-        if u[0] < 0:
-            u = -u
-        n = np.array([-u[1], u[0]], dtype=np.float32)
-        offset = float(np.dot(center - np.array([x1, y1], np.float32), n))
-        segments.append({
-            "p1": np.array([x1, y1], np.float32),
-            "p2": np.array([x2, y2], np.float32),
-            "u": u, "n": n, "offset": offset,
-            "length": length, "angle": math.atan2(float(u[1]), float(u[0])),
-        })
-
-    # Find opposite long edges that bracket the detected target center.
-    reference_axis = np.asarray(target.get("axis", [1.0, 0.0]), dtype=np.float32)
-    reference_angle = math.atan2(float(reference_axis[1]), float(reference_axis[0]))
-    pairs = []
-    for i, a in enumerate(segments):
-        ref_delta_a = abs((a["angle"] - reference_angle + math.pi / 2) % math.pi - math.pi / 2)
-        if ref_delta_a > math.radians(24):
-            continue
-        for b in segments[i + 1:]:
-            ref_delta_b = abs((b["angle"] - reference_angle + math.pi / 2) % math.pi - math.pi / 2)
-            if ref_delta_b > math.radians(24):
-                continue
-            da = abs((a["angle"] - b["angle"] + math.pi / 2) % math.pi - math.pi / 2)
-            if da > math.radians(11):
-                continue
-            if a["offset"] * b["offset"] >= 0:
-                continue
-            separation = abs(a["offset"] - b["offset"])
-            if not 0.34 * min_dim <= separation <= 1.35 * min_dim:
-                continue
-            if min(a["length"], b["length"]) < 0.14 * min_dim:
-                continue
-            score = (
-                (a["length"] + b["length"]) / min_dim
-                + 0.18 * separation / min_dim
-                - 0.55 * da
-            )
-            pairs.append((score, a, b, da))
-    if not pairs:
-        return None
-    pairs.sort(key=lambda item: item[0], reverse=True)
-    _, edge_a, edge_b, _ = pairs[0]
-
-    axis = edge_a["u"] + edge_b["u"]
-    axis /= max(float(np.linalg.norm(axis)), 1e-6)
-    normal = np.array([-axis[1], axis[0]], dtype=np.float32)
-    v_a = -float(np.dot(center - edge_a["p1"], normal))
-    v_b = -float(np.dot(center - edge_b["p1"], normal))
-    v_top, v_bottom = sorted((v_a, v_b))
-    height = v_bottom - v_top
-    if height < 0.30 * min_dim:
-        return None
-
-    # Find a perpendicular short edge. It must span most of the top/bottom gap.
-    side_candidates = []
-    for seg in segments:
-        angle_to_axis = abs((seg["angle"] - math.atan2(float(axis[1]), float(axis[0])) + math.pi / 2) % math.pi - math.pi / 2)
-        if abs(angle_to_axis - math.pi / 2) > math.radians(14):
-            continue
-        p1, p2 = seg["p1"], seg["p2"]
-        u1, u2 = float(np.dot(p1 - center, axis)), float(np.dot(p2 - center, axis))
-        vv1, vv2 = float(np.dot(p1 - center, normal)), float(np.dot(p2 - center, normal))
-        overlap = max(0.0, min(max(vv1, vv2), v_bottom) - max(min(vv1, vv2), v_top))
-        overlap_ratio = overlap / max(height, 1.0)
-        u_mid = (u1 + u2) * 0.5
-        if overlap_ratio < 0.42 or abs(u_mid) < 0.28 * height:
-            continue
-        score = seg["length"] / min_dim + 0.7 * overlap_ratio - 0.2 * abs(abs(u_mid) / height - 0.7)
-        side_candidates.append((score, u_mid, overlap_ratio, seg))
-    aspect = float(params.get("board_aspect_ratio", 1.414))
-    aspect = float(np.clip(aspect, 1.15, 2.0))
-    width = height * aspect
-
-    if side_candidates:
-        side_candidates.sort(key=lambda item: item[4], reverse=True)
-        _, known_u, _, _ = side_candidates[0]
-        if known_u >= 0:
-            u_right, u_left = known_u, known_u - width
-        else:
-            u_left, u_right = known_u, known_u + width
-    else:
-        # If no short edge is visible, assume the printed target lies near the
-        # horizontal center of the sheet; this is a low-confidence fallback.
-        u_left, u_right = -0.5 * width, 0.5 * width
-
-    # Reject implausible rectangles or a target outside the proposed paper.
-    if u_right - u_left < 0.9 * height or u_right - u_left > 2.2 * height:
-        return None
-    if not (u_left - 0.12 * height <= 0 <= u_right + 0.12 * height):
-        return None
-
-    poly = np.array([
-        center + axis * u_left + normal * v_top,
-        center + axis * u_right + normal * v_top,
-        center + axis * u_right + normal * v_bottom,
-        center + axis * u_left + normal * v_bottom,
-    ], dtype=np.float32)
-    # Keep the polygon in image coordinates; pointPolygonTest accepts off-frame vertices.
-    return poly, "line_estimated", False
-
-
 def find_board(img_bgr: np.ndarray, target: dict, params: dict | None = None):
     """Vùng mặt bia trắng chứa khối đỏ. Trả về (polygon_hull, nguồn, bị_cắt_bởi_khung).
 
@@ -1011,13 +755,7 @@ def find_board(img_bgr: np.ndarray, target: dict, params: dict | None = None):
         else:
             reason = "ring_not_uniform"
 
-    # Với mẫu bia tròn mới, tìm biên tờ giấy từ các cạnh dài của hình chữ nhật.
-    if target.get("target_type") == "circular_triangle":
-        line_board = _find_rect_board_by_lines(img_bgr, target, p)
-        if line_board is not None:
-            return line_board
-
-    # Dự phòng cuối: hình chữ nhật ước lượng quanh khối đỏ, cùng trục với thanh.
+    # Dự phòng: hình chữ nhật ước lượng quanh khối đỏ, cùng trục với thanh
     logger.info(f"Không tách được mặt bia trắng ({reason}); dùng vùng ước lượng quanh khối đỏ.")
     u_dir, n_dir = target["axis"], target["down"]
     L, th, tail = target["bar_length"], target["thickness"], target["tail_height"]

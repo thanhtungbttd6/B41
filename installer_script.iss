@@ -1,15 +1,14 @@
-; === Shooting App Installer Script ===
+﻿; === Shooting App Installer Script ===
 
 #define MyAppName "Kiểm Tra Đường Ngắm Bia Chỉ Đỏ"
-#define MyAppVersion "2026"
+#define MyAppVersion "1.1.1"
 #define MyAppPublisher "LTSoftware"
 #define MyAppExeName "ShootingApp_BiaDo.exe"
-#define MyAppIconName "assets\app_icon.ico" 
+#define MyAppIconName "assets\app_icon.ico"
 #define MyOutputFolder "dist\ShootingApp_BiaDo"
+#define VCRedistFile "redist\vc_redist.x64.exe"
 
 [Setup]
-; AppId là một mã định danh duy nhất cho ứng dụng của bạn. 
-; Bạn có thể tạo mã mới từ menu Tools > Generate GUID trong Inno Setup.
 AppId={{5E8A2B7C-3D14-4F69-A0B2-9C6E1D7F4A35}}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
@@ -17,34 +16,59 @@ AppPublisher={#MyAppPublisher}
 DefaultDirName={autopf}\{#MyAppName}
 DisableProgramGroupPage=yes
 PrivilegesRequired=admin
+ArchitecturesInstallIn64BitMode=x64
 OutputDir=installers
 OutputBaseFilename=setup-{#MyAppName}-{#MyAppVersion}
 SetupIconFile={#MyAppIconName}
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
+; Cài đặt cần quyền admin để cài VC++ Runtime dùng chung trên máy.
 
 [Languages]
-; Hỗ trợ Tiếng Anh và Tiếng Việt
 Name: "english"; MessagesFile: "compiler:Default.isl"
-;Name: "vietnamese"; MessagesFile: "compiler:Languages\Vietnamese.isl"
 
 [Tasks]
-; Cho phép người dùng tùy chọn tạo icon trên desktop
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}";
 
 [Files]
-; Dòng quan trọng nhất: Lấy TẤT CẢ các file và thư mục con từ thư mục output
-; của PyInstaller và đưa vào thư mục cài đặt của người dùng.
 Source: "{#MyOutputFolder}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+; Nhúng VC++ Redistributable vào bộ cài, giải nén tạm khi cần.
+Source: "{#VCRedistFile}"; DestDir: "{tmp}"; Flags: dontcopy
 
 [Icons]
-; Tạo shortcut trong Start Menu
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
-
-; Tạo shortcut trên Desktop nếu người dùng chọn
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
 
 [Run]
-; Cho phép chạy ứng dụng ngay sau khi cài đặt xong
-Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
+; Chỉ cài runtime nếu registry chưa ghi nhận VC++ v14 x64 đã được cài.
+Filename: "{tmp}\vc_redist.x64.exe"; Parameters: "/install /quiet /norestart"; \
+    StatusMsg: "Đang cài Microsoft Visual C++ Runtime..."; \
+    Flags: runhidden waituntilterminated; Check: not IsVCRedistInstalled
+; Chỉ mở ứng dụng sau khi các bước cài đặt trước hoàn tất.
+Filename: "{app}\{#MyAppExeName}"; \
+    Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; \
+    Flags: nowait postinstall skipifsilent
+
+[Code]
+function IsVCRedistInstalled: Boolean;
+var
+  Installed: Cardinal;
+begin
+  Result :=
+    RegQueryDWordValue(
+      HKLM64,
+      'SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64',
+      'Installed',
+      Installed
+    ) and (Installed = 1);
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssInstall then
+  begin
+    if not IsVCRedistInstalled then
+      ExtractTemporaryFile('vc_redist.x64.exe');
+  end;
+end;
